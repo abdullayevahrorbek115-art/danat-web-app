@@ -30,9 +30,15 @@ button{background:#2481cc;color:#fff;border:0}#m{margin-top:12px;color:#b00020;w
 <script>
 const base=location.pathname;
 const A=document.getElementById("a"),M=document.getElementById("m");
-async function post(p,b){M.textContent="";const r=await fetch(base+p,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});return r.json();}
+let poll=null;
+async function state(){try{const r=await fetch(base+"/state",{cache:"no-store"});return await r.json();}catch(e){return null;}}
+async function post(p,b){M.style.color="#555";M.textContent="Yuborilmoqda... biroz kuting";
+ let timer=setInterval(async()=>{const st=await state();if(st===null){M.style.color="#b00020";M.textContent="Server bilan aloqa uzildi (Render qayta ishga tushgan bo'lishi mumkin). Sahifani yangilang yoki paneldan yangi havola oling.";}else if(st.ok===false||st.error){M.style.color="#b00020";M.textContent=st.error||"Xato";}},4000);
+ try{const r=await fetch(base+p,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});const t=await r.text();clearInterval(timer);M.textContent="";
+  try{return JSON.parse(t);}catch(e){return{ok:false,error:"Server noto'g'ri javob berdi ("+r.status+"): "+t.slice(0,100)};}}
+ catch(e){clearInterval(timer);return{ok:false,error:"Aloqa xatosi: "+e.message+". Sahifani yangilang — kod yuborilgan bo'lsa, kod maydoni chiqadi."};}}
 function form(label,ph,btn,fn,type){A.innerHTML='<div>'+label+'</div><input id="i" '+(type?'type="'+type+'"':'')+' placeholder="'+ph+'" autocomplete="off"><button id="b">'+btn+'</button>';
-document.getElementById("b").onclick=async()=>{const v=document.getElementById("i").value.trim();if(!v)return;document.getElementById("b").disabled=true;const r=await fn(v);if(!r.ok){M.textContent=r.error||"Xato";document.getElementById("b").disabled=false;}else next(r);};}
+document.getElementById("b").onclick=async()=>{const v=document.getElementById("i").value.trim();if(!v)return;document.getElementById("b").disabled=true;const r=await fn(v);if(!r.ok){M.style.color="#b00020";M.textContent=r.error||"Xato";document.getElementById("b").disabled=false;}else next(r);};}
 function next(r){
  if(r.step==="code")form("Telegram ilovangizga (yoki SMS) kelgan kodni yozing:","12345","Tasdiqlash",v=>post("/code",{code:v}));
  else if(r.step==="password")form("2 bosqichli parolingizni yozing:","Parol","Kirish",v=>post("/password",{password:v}),"password");
@@ -63,8 +69,11 @@ async function handle(req, res, path, readBody) {
       if (!/^\+\d{9,15}$/.test(phone)) return json({ ok: false, error: "Raqamni +998901234567 shaklida yozing" });
       if (cur.client) { try { await cur.client.disconnect(); } catch (e) {} }
       cur.client = new TelegramClient(new StringSession(""), apiId, apiHash, { connectionRetries: 3 });
+      console.log("[gramlogin] ulanmoqda...");
       await cur.client.connect();
+      console.log("[gramlogin] kod so'ralmoqda");
       const r = await cur.client.sendCode({ apiId, apiHash }, phone);
+      console.log("[gramlogin] kod yuborildi");
       cur.phone = phone; cur.hash = r.phoneCodeHash; cur.step = "code"; cur.tries = 0;
       return json({ ok: true, step: "code" });
     }
@@ -93,6 +102,8 @@ async function handle(req, res, path, readBody) {
     finish();
     return json({ ok: true, step: "done", name: esc(name), session });
   } catch (e) {
+    console.error("[gramlogin] xato:", err(e));
+    if (cur) cur.lastErr = err(e);
     return json({ ok: false, error: err(e) });
   }
 }
