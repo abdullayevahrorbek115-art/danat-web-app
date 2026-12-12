@@ -84,6 +84,7 @@ function targetLines(o, masked = false) {
     const isMail = validEmail(o.playerId || "");
     const val = masked ? (isMail ? maskEmail(o.playerId) : maskTail(o.playerId)) : o.playerId;
     lines.push(`${isMail ? "📧 E-mail" : "🔑 ID / username"}: <code>${esc(val)}</code>`);
+    if (o.serverId) lines.push(`🌐 Server: <code>${esc(o.serverId)}</code>`);
   } else {
     lines.push(`🆔 ID: <code>${esc(masked ? maskTail(o.playerId) : o.playerId)}</code>`);
     if (o.serverId) lines.push(`🌐 Server: <code>${esc(o.serverId)}</code>`);

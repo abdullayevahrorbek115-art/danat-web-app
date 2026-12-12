@@ -216,10 +216,11 @@ async function verifyAccount(ctx) {
     return;
   }
   if (!r.ok) {
-    s.step = "u:id";
+    s.step = { account: "u:account", email: "u:email" }[kindOf(game)] || "u:id";
     delete s.tmp.playerId;
     delete s.tmp.serverId;
-    await ctx.reply("❌ Bunday ID topilmadi. To'g'ri ID yuboring:", { reply_markup: cancelKb() });
+    delete s.tmp.email;
+    await ctx.reply("❌ Bunday akkaunt topilmadi. To'g'ri ma'lumot yuboring:", { reply_markup: cancelKb() });
     return;
   }
   if (r.nickname) {
@@ -621,16 +622,19 @@ async function handleText(ctx) {
       return true;
     }
     case "u:account": {
+      const { game } = lookup(s.tmp.pkgId);
+      if (!game) { reset(ctx); await ctx.reply("Paket topilmadi."); return true; }
       if (!validAccount(t)) {
         await ctx.reply("❗️ 3–60 belgi bo'lishi kerak (harf, raqam, # _ . - @), bo'sh joysiz. Qayta yuboring:");
         return true;
       }
       s.tmp.playerId = t;
-      s.step = "u:nick";
-      await ctx.reply("👤 O'yindagi <b>nikingizni</b> yozing:", {
-        parse_mode: "HTML",
-        reply_markup: new InlineKeyboard().text("⏭ O'tkazib yuborish", "nick:skip").text(CANCEL, "cancel"),
-      });
+      if (game.needsServer) {
+        s.step = "u:server";
+        await ctx.reply("🌐 Endi <b>Server (Zone) ID</b> ni yuboring (masalan: 2001):", { parse_mode: "HTML", reply_markup: cancelKb() });
+      } else {
+        await verifyAccount(ctx); // provayder nikni bersa o'zi chiqadi, bermasa mijozdan so'raydi
+      }
       return true;
     }
     case "u:email": {
@@ -639,7 +643,10 @@ async function handleText(ctx) {
         return true;
       }
       s.tmp.email = t;
-      await showConfirm(ctx);
+      s.tmp.playerId = t; // provayderga yuborish uchun
+      const eg = lookup(s.tmp.pkgId).game;
+      if (eg && provider.enabledFor(eg)) await verifyAccount(ctx);
+      else await showConfirm(ctx);
       return true;
     }
     case "u:wallet": {

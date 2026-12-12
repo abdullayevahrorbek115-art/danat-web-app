@@ -93,6 +93,8 @@ async function call(path, tpl, vars) {
 }
 
 const apiEnabled = () => data().settings.providerMode === "api";
+// Shu o'yin provayder orqali ishlaydimi (rejim API va o'yinda provayder kodi bor)
+const enabledFor = (game) => apiEnabled() && !!(game && game.providerCode);
 
 // -> { ok, nickname } ; nickname null bo'lsa — tekshirilmagan
 async function checkId(game, playerId, serverId) {
@@ -115,7 +117,7 @@ async function deliver(order, game, pkg) {
   const r = await call(c.orderPath, c.orderBody, {
     game: game.providerCode,
     sku: pkg.sku,
-    player_id: order.playerId,
+    player_id: order.playerId || order.email || "",
     server_id: order.serverId || "",
     order_id: order.id,
   });
@@ -134,4 +136,4 @@ async function testCheck(code, playerId, serverId) {
   return { status: r.status, text: r.text, parsed };
 }
 
-module.exports = { checkId, deliver, testCheck, cfg, DEFAULTS };
+module.exports = { enabledFor, checkId, deliver, testCheck, cfg, DEFAULTS };

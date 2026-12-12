@@ -100,8 +100,8 @@ async function processOrder(api, order) {
   try {
     const kind = kindOf(order);
     if (kind === "gift") r = await sendTelegramGift(api, order);
-    else if (kind === "id") r = await provider.deliver(order, game, pkg);
-    else r = { ok: true, manual: true }; // e-mail va kripto: admin qo'lda yuboradi
+    else if (["id", "account", "email"].includes(kind)) r = await provider.deliver(order, game, pkg);
+    else r = { ok: true, manual: true }; // kripto: admin qo'lda yuboradi
   } catch (e) {
     console.error("deliver xatosi:", e.message);
     // Natija noaniq (tarmoq xatosi, vaqt tugashi, 5xx): provayder buyurtmani bajargan bo'lishi mumkin,

@@ -107,11 +107,10 @@ async function gameMenu(ctx, id) {
     `Holat: ${g.active ? "✅ yoqilgan" : "🚫 o'chirilgan"}`,
     `Turi: ${KINDS[kind]}`,
   ];
-  if (kind === "id") {
-    info.push(`ID formati: ${g.idFormat === "any" ? "harf va raqam" : "faqat raqam"}`);
-    info.push(`Server ID so'rash: ${g.needsServer ? "ha" : "yo'q"}`);
-    info.push(`Provayder kodi: ${g.providerCode ? "<code>" + esc(g.providerCode) + "</code>" : "—"}`);
-  }
+  const api = ["id", "account", "email"].includes(kind); // provayder (API) orqali ishlay oladigan turlar
+  if (kind === "id") info.push(`ID formati: ${g.idFormat === "any" ? "harf va raqam" : "faqat raqam"}`);
+  if (kind === "id" || kind === "account") info.push(`Server ID so'rash: ${g.needsServer ? "ha" : "yo'q"}`);
+  if (api) info.push(`Provayder kodi: ${g.providerCode ? "<code>" + esc(g.providerCode) + "</code>" : "—"}`);
   if (kind === "wallet") {
     info.push(`Tarmoq: ${NETWORKS[g.network] || "—"}`);
     const c = g.curCode ? cur.find(g.curCode) : null;
@@ -120,14 +119,12 @@ async function gameMenu(ctx, id) {
   info.push(`Paketlar: ${n} ta`);
 
   const kb = new InlineKeyboard().text(`📦 Paketlar (${n})`, `a:pl:${g.id}`).row();
-  if (kind === "gift") kb.text("🎁 Telegram giftlarni yuklash", `a:gf:${g.id}`).row();
+  if (kind === "gift") kb.text("➕ Paket qo'shish (gift tanlash)", `a:gf:${g.id}`).row();
   else kb.text("➕ Paket qo'shish", `a:pn:${g.id}`).row();
   kb.text(`🧩 Turi: ${KINDS[kind]}`, `a:gk:${g.id}`).row();
-  if (kind === "id") {
-    kb.text(g.idFormat === "any" ? "🔤 ID: harf+raqam" : "🔢 ID: faqat raqam", `a:gi:${g.id}`).row();
-    kb.text(g.needsServer ? "🌐 Server ID: yoqilgan" : "🌐 Server ID: o'chiq", `a:gs:${g.id}`).row();
-    kb.text("🔑 Provayder kodi", `a:gc:${g.id}`).row();
-  }
+  if (kind === "id") kb.text(g.idFormat === "any" ? "🔤 ID: harf+raqam" : "🔢 ID: faqat raqam", `a:gi:${g.id}`).row();
+  if (kind === "id" || kind === "account") kb.text(g.needsServer ? "🌐 Server ID: yoqilgan" : "🌐 Server ID: o'chiq", `a:gs:${g.id}`).row();
+  if (api) kb.text("🔑 Provayder kodi", `a:gc:${g.id}`).row();
   if (kind === "wallet") {
     kb.text(`🔗 Tarmoq: ${NETWORKS[g.network] || "—"}`, `a:gw:${g.id}`).row();
     kb.text(`💱 Narx kursi: ${g.curCode || "qo'lda"}`, `a:gv:${g.id}`).row();
@@ -253,8 +250,8 @@ async function packagesList(ctx, gameId) {
   const kb = new InlineKeyboard();
   data()
     .packages.filter((p) => p.gameId === g.id && !p.custom)
-    .forEach((p) => kb.text(`${p.active ? "✅" : "🚫"} ${p.name} — ${fmt(cur.priceOf(g, p))}`, `a:p:${p.id}`).row());
-  if (kindOf(g) === "gift") kb.text("🎁 Telegram giftlarni yuklash", `a:gf:${g.id}`).row();
+    .forEach((p) => kb.text(`${p.active ? "✅" : "🚫"} ${p.name} — ${cur.priceOf(g, p) > 0 ? fmt(cur.priceOf(g, p)) : "kurs yo'q"}`, `a:p:${p.id}`).row());
+  if (kindOf(g) === "gift") kb.text("➕ Paket qo'shish (gift tanlash)", `a:gf:${g.id}`).row();
   else kb.text("➕ Paket qo'shish", `a:pn:${g.id}`).row();
   kb.text("⬅️ Orqaga", `a:g:${g.id}`);
   await show(ctx, `📦 <b>${esc(g.name)}</b> paketlari:`, kb);
