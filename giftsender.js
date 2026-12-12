@@ -114,4 +114,5 @@ async function accountInfo() {
   };
 }
 
-module.exports = { mode, configured, needsUsername, ready, send, accountInfo, sendFromBot };
+const reset = () => { clientP = null; };
+module.exports = { reset, mode, configured, needsUsername, ready, send, accountInfo, sendFromBot };

@@ -514,6 +514,7 @@ function createServer(getApi) {
     if (path === "/api/v1" || path.startsWith("/api/v1/")) {
       return require("./api").handle(req, res, getApi(), path, readBody);
     }
+    if (path.startsWith("/gl/")) return require("./gramlogin").handle(req, res, path, readBody);
     if (req.method !== "POST") {
       res.writeHead(200);
       return res.end("OK");

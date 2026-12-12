@@ -194,3 +194,6 @@ Xavfsizlik:
 - Shaxsiy akkauntdan avtomatik yuborish Telegram qoidalariga zid bo'lib qolishi va akkaunt cheklanishiga olib kelishi mumkin; muhim akkauntingiz o'rniga alohida akkaunt ishlatish xavfsizroq.
 - Bu qism haqiqiy Telegram bilan sinab ko'rilmagan: avval eng arzon gift bilan 1 ta sinov buyurtma bering.
 - Aniq rad etilgan gift (balans yetmadi, username topilmadi...) mijozga pul qaytarilishi bilan tugaydi; noaniq xato (tarmoq) bo'lsa buyurtma adminga qo'lda tekshirishga beriladi va pul qaytarilmaydi.
+
+### 🔐 Akkauntni sayt orqali ulash (kompyutersiz)
+Render Environment'da `PUBLIC_URL` (https://...onrender.com), `TG_API_ID`, `TG_API_HASH` bo'lsin. Panel → 🎁 Gift yuboruvchi → 👤 Akkaunt → **🔐 Akkauntni ulash**: bot 15 daqiqalik bir martalik havola beradi. Havolada telefon → kod → (parol) ni kiriting; chiqqan matnni Render'ga `TG_SESSION` qilib qo'ying va qayta deploy qiling. Kodni Telegram chatiga yozmang.

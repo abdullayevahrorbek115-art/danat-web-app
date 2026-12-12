@@ -1383,11 +1383,20 @@ async function giftSenderMenu(ctx, test) {
     .text(m === "bot" ? "✅ 🤖 Bot" : "🤖 Botga o'tish", "a:gsm:bot")
     .text(m === "account" ? "✅ 👤 Akkaunt" : "👤 Akkauntga o'tish", "a:gsm:account")
     .row();
-  if (m === "account") kb.text("🔌 Ulanishni tekshirish", "a:gst").row();
+  if (m === "account") kb.text("🔐 Akkauntni ulash (telefon + kod)", "a:gsl").row().text("🔌 Ulanishni tekshirish", "a:gst").row();
   kb.text("⬅️ Orqaga", "a:home");
   await show(ctx, text, kb);
 }
 adm.callbackQuery("a:gs", async (ctx) => { await ctx.answerCallbackQuery(); await giftSenderMenu(ctx); });
+adm.callbackQuery("a:gsl", async (ctx) => {
+  const gl = require("./gramlogin");
+  if (!gl.baseUrl()) return ctx.answerCallbackQuery({ text: "Render Environment'ga PUBLIC_URL (https://...onrender.com) qo'shing", show_alert: true });
+  if (!gl.configured()) return ctx.answerCallbackQuery({ text: "Avval TG_API_ID va TG_API_HASH ni Render Environment'ga qo'shing", show_alert: true });
+  await ctx.answerCallbackQuery();
+  await ctx.reply("🔐 <b>Akkauntni ulash</b>\n\n1) Havolani oching (15 daqiqa, bir martalik):\n" + gl.createLink() +
+    "\n\n2) Telefon raqam → kod (Telegram ilovangizga keladi) → parol (bo'lsa) ni <b>shu sahifada</b> kiriting.\n3) Chiqqan matnni Render → Environment'ga <code>TG_SESSION</code> qilib qo'ying va Save, rebuild and deploy bosing.\n\n⚠️ Kodni bu chatga yozmang. Havolani hech kimga bermang.",
+    { parse_mode: "HTML", link_preview_options: { is_disabled: true } });
+});
 adm.callbackQuery("a:gst", async (ctx) => { await ctx.answerCallbackQuery("Tekshirilmoqda..."); await giftSenderMenu(ctx, true); });
 adm.callbackQuery(/^a:gsm:(bot|account)$/, async (ctx) => {
   data().settings.giftSender = ctx.match[1];
