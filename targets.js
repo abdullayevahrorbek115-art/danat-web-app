@@ -8,11 +8,13 @@ const KINDS = {
   wallet: "💎 Kripto hamyon",
   gift: "🎁 Telegram gift",
   account: "🔑 ID / e-mail / username",
+  tg: "⭐ Telegram (username)",
 };
 const NETWORKS = { ton: "TON", trc20: "TRC20 (Tron)", evm: "ERC20 / BEP20", other: "Boshqa tarmoq" };
 
 // Eski bazadagi o'yinlarda "kind" yo'q — ular Player ID turida
-const kindOf = (x) => (x && x.kind) || "id";
+// Eski bazada "game" yoki bo'sh — Player ID turi; "tg" — Telegram Premium/Stars (username)
+const kindOf = (x) => (!x || !x.kind || x.kind === "game" ? "id" : x.kind);
 
 function validId(text, format) {
   if (format === "any") return /^[A-Za-z0-9#_.\-]{3,40}$/.test(text);
@@ -80,17 +82,19 @@ function targetLines(o, masked = false) {
     const uname = o.recipientUsername && !masked ? ` @${esc(o.recipientUsername)}` : "";
     lines.push(`🎯 Qabul qiluvchi: <b>${esc(o.recipientName || "—")}</b>${uname}`);
     if (!masked) lines.push(`🆔 Telegram ID: <code>${esc(o.recipientId)}</code>`);
+  } else if (kind === "tg") {
+    if (o.playerId) lines.push(`👤 Username: <code>${esc(masked ? maskTail(o.playerId) : o.playerId)}</code>`);
   } else if (kind === "account") {
     const isMail = validEmail(o.playerId || "");
     const val = masked ? (isMail ? maskEmail(o.playerId) : maskTail(o.playerId)) : o.playerId;
     lines.push(`${isMail ? "📧 E-mail" : "🔑 ID / username"}: <code>${esc(val)}</code>`);
     if (o.serverId) lines.push(`🌐 Server: <code>${esc(o.serverId)}</code>`);
   } else {
-    lines.push(`🆔 ID: <code>${esc(masked ? maskTail(o.playerId) : o.playerId)}</code>`);
+    if (o.playerId) lines.push(`🆔 ID: <code>${esc(masked ? maskTail(o.playerId) : o.playerId)}</code>`);
     if (o.serverId) lines.push(`🌐 Server: <code>${esc(o.serverId)}</code>`);
   }
   if (o.nickname) {
-    lines.push(`👤 Nik: <b>${esc(o.nickname)}</b> ${o.nickVerified ? "✅ tekshirilgan" : "(mijoz yozgan)"}`);
+    lines.push(`👤 Nik: <b>${esc(o.nickname)}</b> ${o.nickVerified ? "✅ tekshirilgan" : ""}`);
   }
   if (o.note && !masked) lines.push(`📝 Izoh: <code>${esc(o.note)}</code>`);
   return lines;

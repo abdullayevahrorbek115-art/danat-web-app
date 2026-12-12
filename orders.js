@@ -5,6 +5,7 @@ const provider = require("./provider");
 const { esc, fmt } = require("./util");
 const { kindOf, targetLines } = require("./targets");
 const { fmtAmt } = require("./currency");
+const gifts = require("./giftsender");
 
 const STATUS = {
   processing: "⏳ Jarayonda",
@@ -30,12 +31,13 @@ async function notifyChat(api, text) {
   if (chat) await safeSend(api, chat, text);
 }
 
+// chatText — guruh/kanal uchun (ID, e-mail, hamyon qisman yashirilgan) ko'rinish
 async function notifyAdmins(api, text, kb, chatText) {
   for (const id of allAdmins()) await safeSend(api, id, text, kb);
   await notifyChat(api, chatText || text);
 }
 
-// masked=true — guruh/kanalga: e-mail, ID va hamyon qisman yashiriladi
+// masked=true — guruh/kanalga: ID, e-mail va hamyon qisman yashiriladi
 function adminOrderText(o, masked = false) {
   const u = data().users[o.userId] || {};
   const buyer = masked
@@ -56,18 +58,6 @@ const orderKb = (id) =>
     .text("❌ Bekor qilish", `a:oc:${id}`)
     .row()
     .text("📝 Nik / izoh yozish", `a:on:${id}`);
-
-// Telegram gift: bot o'zining Stars balansidan yuboradi
-async function sendTelegramGift(api, order) {
-  try {
-    await api.raw.sendGift({ user_id: order.recipientId, gift_id: order.giftId });
-    return { ok: true, ref: "telegram-gift" };
-  } catch (e) {
-    // Telegram aniq rad etdi -> pul qaytadi. Tarmoq xatosi / 5xx -> natija noaniq (pastda ushlanadi)
-    if (e.error_code && e.error_code < 500) return { ok: false, error: e.description || e.message };
-    throw e;
-  }
-}
 
 // To'lov cheki / kripto to'lov xabari (rasm bo'lsa rasm bilan, bo'lmasa matn)
 function topupCaption(t) {
@@ -96,20 +86,39 @@ async function sendTopup(api, chatId, t, kb) {
 async function processOrder(api, order) {
   const game = data().games.find((g) => g.id === order.gameId);
   const pkg = data().packages.find((p) => p.id === order.pkgId);
+  // 1) Kod ombori: provayder kerak emas — kod mijozga o'zi yuboriladi
+  if (pkg && pkg.delivery === "code") {
+    const code = (pkg.stock || []).shift();
+    if (code) {
+      order.code = code;
+      save();
+      await completeOrder(api, order, "stock");
+      if (!(pkg.stock || []).length) {
+        await notifyAdmins(api, `⚠️ <b>${esc(game.name)} — ${esc(pkg.name)}</b> kod ombori tugadi. Yangi kodlarni qo'shing (Panel → O'yinlar → paket → 🗂 Kod ombori).`);
+      }
+      return;
+    }
+    // Ombor bo'sh bo'lib qoldi — pul qaytariladi
+    await cancelOrder(api, order);
+    await notifyAdmins(api, `⚠️ Buyurtma #${order.id}: kod ombori bo'sh edi, pul mijozga qaytarildi.`);
+    return;
+  }
+  const kind = kindOf(order);
   let r;
   try {
-    const kind = kindOf(order);
-    if (kind === "gift") r = await sendTelegramGift(api, order);
-    else if (["id", "account", "email"].includes(kind)) r = await provider.deliver(order, game, pkg);
-    else r = { ok: true, manual: true }; // kripto: admin qo'lda yuboradi
+    if (kind === "gift") r = await gifts.send(api, order); // bot Stars yoki sizning akkauntingiz
+    else if (kind === "wallet") r = { ok: true, manual: true }; // kripto: admin o'z hamyonidan qo'lda yuboradi
+    else r = await provider.deliver(order, game, pkg);
   } catch (e) {
     console.error("deliver xatosi:", e.message);
-    // Natija noaniq (tarmoq xatosi, vaqt tugashi, 5xx): provayder buyurtmani bajargan bo'lishi mumkin,
+    // Natija noaniq (tarmoq xatosi, vaqt tugashi, 5xx): buyurtma bajarilgan bo'lishi mumkin,
     // shuning uchun pul qaytarilmaydi — adminga qo'lda tekshirish uchun beriladi.
     r = { ok: true, manual: true };
     await notifyAdmins(
       api,
-      `⚠️ Buyurtma #${order.id}: provayderdan aniq javob olinmadi (${esc(e.message)}). Avval buyurtma bajarilgan-bajarilmaganini tekshiring, so'ng "Bajarildi" yoki "Bekor qilish" ni bosing.`
+      kind === "gift"
+        ? `⚠️ Buyurtma #${order.id}: gift yuborildimi-yo'qmi aniq bilinmadi (${esc(e.message)}). Avval Telegram akkauntingizdagi gift/Stars tarixini tekshiring, so'ng "Bajarildi" yoki "Bekor qilish" ni bosing.`
+        : `⚠️ Buyurtma #${order.id}: provayderdan aniq javob olinmadi (${esc(e.message)}). Avval provayder panelida buyurtma bajarilganini tekshiring, so'ng "Bajarildi" yoki "Bekor qilish" ni bosing.`
     );
   }
 
@@ -122,13 +131,21 @@ async function processOrder(api, order) {
       `📨 Buyurtma #${order.id} qabul qilindi. Tez orada yetkaziladi, tayyor bo'lganda xabar beramiz.`
     );
     await notifyAdmins(api, adminOrderText(order), orderKb(order.id), adminOrderText(order, true));
+  } else if (r.ok && r.pending) {
+    order.ref = r.ref || "";
+    order.providerPending = true;
+    save();
+    await safeSend(api, order.userId, `⏳ Buyurtma #${order.id} bajarilmoqda. Tayyor bo'lishi bilan xabar beramiz.`);
   } else if (r.ok) {
+    if (r.code) order.code = r.code;
     await completeOrder(api, order, r.ref);
   } else {
     await cancelOrder(api, order);
     await notifyAdmins(
       api,
-      `⚠️ Buyurtma #${order.id} provayder tomonidan rad etildi: ${esc(r.error || "sabab ko'rsatilmagan")}\nPul mijozga qaytarildi.`
+      kind === "gift"
+        ? `⚠️ Buyurtma #${order.id}: gift yuborilmadi — ${esc(r.error || "sabab ko'rsatilmagan")}\nPul mijozga qaytarildi.`
+        : `⚠️ Buyurtma #${order.id} provayder tomonidan rad etildi: ${esc(r.error || "sabab ko'rsatilmagan")}\nPul mijozga qaytarildi.`
     );
   }
 }
@@ -136,16 +153,22 @@ async function processOrder(api, order) {
 async function completeOrder(api, order, ref) {
   if (order.status === "done" || order.status === "failed") return false;
   order.status = "done";
+  order.providerPending = false;
   order.ref = ref || "";
   order.doneAt = Date.now();
   save();
-  const head = (masked) => [
-    `✅ <b>Buyurtma #${order.id} bajarildi!</b>`,
-    `🎮 ${esc(order.gameName)} — ${esc(order.pkgName)}`,
-    `💵 ${fmt(order.price)}`,
-    ...targetLines(order, masked),
-  ].join("\n");
-  await safeSend(api, order.userId, head(false) + "\n\nRahmat! 🙌");
+  const head = (masked) =>
+    [
+      `✅ <b>Buyurtma #${order.id} ${order.code ? "tayyor" : kindOf(order) === "gift" ? "— gift yuborildi" : "bajarildi"}!</b>`,
+      `🎮 ${esc(order.gameName)} — ${esc(order.pkgName)}`,
+      `💵 ${fmt(order.price)}`,
+      ...targetLines(order, masked),
+    ].join("\n");
+  await safeSend(
+    api,
+    order.userId,
+    head(false) + (order.code ? `\n\n🎟 Kodingiz:\n<code>${esc(order.code)}</code>` : "") + "\n\nRahmat! 🙌"
+  );
   await notifyChat(api, head(true));
   return true;
 }
@@ -156,6 +179,7 @@ async function cancelOrder(api, order) {
   const u = data().users[order.userId];
   if (u) u.balance += order.price;
   order.status = "failed";
+  order.providerPending = false;
   save();
   await safeSend(
     api,
@@ -165,7 +189,46 @@ async function cancelOrder(api, order) {
   return true;
 }
 
+// Provayderda "jarayonda" turgan buyurtmalarni har 15 soniyada tekshiradi
+let polling = false;
+async function pollOnce(api) {
+  if (polling) return;
+  polling = true;
+  try {
+    const list = data().orders.filter((x) => x.status === "processing" && x.providerPending);
+    for (const o of list) {
+      if (Date.now() - o.createdAt > 30 * 60000) {
+        o.status = "pending";
+        o.providerPending = false;
+        save();
+        await notifyAdmins(
+          api,
+          `⚠️ Buyurtma #${o.id}: provayderdan 30 daqiqada natija kelmadi. Provayder kabinetida tekshirib, \"Bajarildi\" yoki \"Bekor qilish\" ni bosing.\n\n` + adminOrderText(o),
+          orderKb(o.id)
+        );
+        await safeSend(api, o.userId, `⏳ Buyurtma #${o.id} kutilganidan uzoq davom etmoqda. Admin tekshirmoqda.`);
+        continue;
+      }
+      let r;
+      try { r = await provider.checkOrder(o); } catch (e) { continue; }
+      if (r.state === "done") {
+        if (r.code) o.code = r.code;
+        await completeOrder(api, o, o.ref);
+      } else if (r.state === "failed") {
+        await cancelOrder(api, o);
+        await notifyAdmins(api, `⚠️ Buyurtma #${o.id} provayderda bajarilmadi (${esc(r.error || "FAILED")}). Pul mijozga qaytarildi.`);
+      }
+    }
+  } finally {
+    polling = false;
+  }
+}
+function startPolling(getApi) {
+  setInterval(() => pollOnce(getApi()).catch((e) => console.error("poll:", e.message)), 15000).unref();
+}
+
 module.exports = {
+  startPolling,
   processOrder,
   completeOrder,
   cancelOrder,

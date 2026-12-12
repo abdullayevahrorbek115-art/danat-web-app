@@ -22,6 +22,8 @@ const defaults = () => ({
     requiredChannels: [], // majburiy obuna kanallari (@username)
     currencies: [], // to'ldirish valyutalari (panel → Valyutalar)
     ordersChat: "", // buyurtma xabarlari boradigan guruh/kanal (ID yoki @username)
+    apiEnabled: true, // mijozlar uchun HTTP API (panel → 🔌 API)
+    pay: {}, // avtomatik to'lov tizimlari (panel → To'lov tizimlari): click, payme, card
   },
   games: [
     { id: 1, name: "PUBG Mobile", emoji: "🔫", needsServer: false, active: true, providerCode: "" },
@@ -33,8 +35,10 @@ const defaults = () => ({
   users: {}, // { id, name, username, balance, joined }
   orders: [],
   topups: [],
+  payments: [], // avto-to'lovlar { id, userId, amount, method, status }
+  paymeTx: [], // Payme tranzaksiyalari
   promos: [], // { code, amount, maxUses, usedBy: [], active }
-  seq: { game: 4, pkg: 0, order: 0, topup: 0 },
+  seq: { game: 4, pkg: 0, order: 0, topup: 0, pay: 0, btn: 0 },
 });
 
 function load() {

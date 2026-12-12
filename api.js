@@ -6,6 +6,11 @@ const { data, save, nextId } = require("./db");
 const provider = require("./provider");
 const { processOrder } = require("./orders");
 const { esc } = require("./util");
+const { kindOf } = require("./targets");
+
+// Reseller API faqat o'yin (ID) va Telegram (username) bo'limlarini sotadi.
+// Gift, kripto, e-mail kabi bo'limlar admin orqali qo'lda bajariladi — API orqali sotilmaydi.
+const apiKind = (g) => kindOf(g) === "id" || kindOf(g) === "tg";
 
 const hash = (k) => crypto.createHash("sha256").update(String(k)).digest("hex");
 const enabled = () => data().settings.apiEnabled !== false;
@@ -77,7 +82,7 @@ function products() {
   // Ixtiyoriy: admin yoqsa, provayder kodi va SKU ham ko'rsatiladi (standart holatda yashirin)
   const showSku = !!data().settings.apiShowSku;
   return data()
-    .games.filter((g) => g.active)
+    .games.filter((g) => g.active && apiKind(g))
     .map((g) => ({
       game_id: g.id,
       name: g.name,
@@ -85,7 +90,7 @@ function products() {
       needs_server_id: !!g.needsServer,
       ...(showSku ? { provider_game_code: g.providerCode || null } : {}),
       packages: data()
-        .packages.filter((p) => p.gameId === g.id && p.active)
+        .packages.filter((p) => p.gameId === g.id && p.active && !p.custom && p.price > 0)
         .map((p) => ({
           id: p.id,
           name: p.name,
@@ -123,7 +128,9 @@ function cleanTarget(game, pkg, body) {
 function findPackage(body) {
   const pkg = data().packages.find((p) => p.id === Number(body.package_id));
   const game = pkg && data().games.find((g) => g.id === pkg.gameId);
-  if (!pkg || !game || !pkg.active || !game.active) throw new ApiError(404, "package_not_found", "Paket topilmadi yoki o'chirilgan");
+  if (!pkg || !game || !pkg.active || !game.active || !apiKind(game) || pkg.custom || !(pkg.price > 0)) {
+    throw new ApiError(404, "package_not_found", "Paket topilmadi yoki o'chirilgan");
+  }
   return { pkg, game };
 }
 
@@ -172,7 +179,7 @@ async function route(method, path, body, u, botApi) {
       playerId: t.playerId,
       serverId: t.serverId,
       nickname,
-      kind: game.kind || "game",
+      kind: kindOf(game),
       cost: pkg.cost || 0,
       status: "processing",
       via: "api",
