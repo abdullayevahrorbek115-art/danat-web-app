@@ -38,15 +38,17 @@ function next(r){
  else if(r.step==="password")form("2 bosqichli parolingizni yozing:","Parol","Kirish",v=>post("/password",{password:v}),"password");
  else if(r.step==="done"){A.innerHTML='<div>✅ Ulandi: <b>'+r.name+'</b></div><div class="w">Quyidagi matn — <b>TG_SESSION</b>. Uni Render → Environment → <b>TG_SESSION</b> ga qo\\'ying va Save, rebuild and deploy bosing. Hech kimga bermang, bu akkauntingizga to\\'liq kirish!</div><textarea id="t" readonly>'+r.session+'</textarea><button onclick="navigator.clipboard.writeText(document.getElementById(\\'t\\').value).then(()=>this.textContent=\\'Nusxalandi ✅\\')">Nusxalash</button>';}
 }
-form("Telegram telefon raqamingiz (+998...):","+998901234567","Kod yuborish",v=>post("/phone",{phone:v}),"tel");
+function start(){form("Telegram telefon raqamingiz (+998...):","+998901234567","Kod yuborish",v=>post("/phone",{phone:v}),"tel");}
+fetch(base+"/state").then(r=>r.json()).then(r=>{if(r.step==="code"||r.step==="password")next(r);else start();}).catch(start);
 </script></body></html>`;
 
 async function handle(req, res, path, readBody) {
   const html = (code, s) => { res.writeHead(code, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" }); res.end(s); };
   const json = (o) => { res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }); res.end(JSON.stringify(o)); };
-  const m = /^\/gl\/([a-f0-9]{48})(\/phone|\/code|\/password)?$/.exec(path);
+  const m = /^\/gl\/([a-f0-9]{48})(\/phone|\/code|\/password|\/state)?$/.exec(path);
   if (!m || !valid(m[1])) return html(404, "Havola eskirgan yoki noto'g'ri. Paneldan yangisini oling.");
   if (!m[2]) return req.method === "GET" ? html(200, PAGE) : html(405, "");
+  if (m[2] === "/state") return json({ ok: true, step: cur.step });
   if (req.method !== "POST") return html(405, "");
   let body = {};
   try { body = JSON.parse((await readBody(req)) || "{}"); } catch (e) { return json({ ok: false, error: "Xato so'rov" }); }
