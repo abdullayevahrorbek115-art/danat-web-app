@@ -20,9 +20,8 @@ const defaults = () => ({
     admins: [], // panel orqali qo'shilgan adminlar (Telegram ID)
     refBonus: 0, // taklif qilgan foydalanuvchiga bonus (so'm), 0 = o'chiq
     requiredChannels: [], // majburiy obuna kanallari (@username)
+    currencies: [], // to'ldirish valyutalari (panel → Valyutalar)
     ordersChat: "", // buyurtma xabarlari boradigan guruh/kanal (ID yoki @username)
-    apiEnabled: true, // mijozlar uchun HTTP API (panel → 🔌 API)
-    pay: {}, // avtomatik to'lov tizimlari (panel → To'lov tizimlari): click, payme, card
   },
   games: [
     { id: 1, name: "PUBG Mobile", emoji: "🔫", needsServer: false, active: true, providerCode: "" },
@@ -34,10 +33,8 @@ const defaults = () => ({
   users: {}, // { id, name, username, balance, joined }
   orders: [],
   topups: [],
-  payments: [], // avto-to'lovlar { id, userId, amount, method, status }
-  paymeTx: [], // Payme tranzaksiyalari
   promos: [], // { code, amount, maxUses, usedBy: [], active }
-  seq: { game: 4, pkg: 0, order: 0, topup: 0, pay: 0, btn: 0 },
+  seq: { game: 4, pkg: 0, order: 0, topup: 0 },
 });
 
 function load() {
@@ -56,7 +53,54 @@ function load() {
   return d;
 }
 
-let db = load();
+// Yangi kategoriyalar bir marta qo'shiladi (eski baza ham saqlanib qoladi).
+// O'chirilgan holda qo'shiladi: paket kiritib, o'zingiz yoqasiz.
+function migrate(d) {
+  let changed = false;
+  if (!d.settings.seededV2) {
+    const add = (g) => {
+      d.seq.game += 1;
+      d.games.push({ id: d.seq.game, needsServer: false, active: false, providerCode: "", ...g });
+    };
+    add({ name: "Telegram Gift", emoji: "🎁", kind: "gift" });
+    add({ name: "TON", emoji: "💎", kind: "wallet", network: "ton" });
+    add({ name: "USDT (TRC20)", emoji: "💵", kind: "wallet", network: "trc20" });
+    d.settings.seededV2 = true;
+    changed = true;
+  }
+  // To'ldirish valyutalari: kurs va hamyon kiritilmaguncha mijozga ko'rinmaydi
+  if (!d.settings.seededV3) {
+    const base = { emoji: "💱", memo: "", address: "", rate: 0, rateAt: 0, presets: [1, 5, 10], active: false };
+    d.settings.currencies = [
+      { ...base, code: "TON", name: "TON", emoji: "💎", network: "ton" },
+      { ...base, code: "USDT", name: "USDT (TRC20)", emoji: "💵", network: "trc20", presets: [1, 5, 10, 50] },
+    ];
+    d.settings.seededV3 = true;
+    changed = true;
+  }
+  // Kripto kategoriyalari valyutaga bog'lanadi: narx kursdan hisoblanadi
+  if (!d.settings.seededV4) {
+    const code = { ton: "TON", trc20: "USDT" };
+    for (const c of d.settings.currencies) if (c.sellMarkup === undefined) c.sellMarkup = 0;
+    for (const g of d.games) {
+      const link = g.kind === "wallet" && !g.curCode && code[g.network];
+      if (!link || !d.settings.currencies.some((c) => c.code === link)) continue;
+      g.curCode = link;
+      if (!d.packages.some((p) => p.gameId === g.id)) {
+        for (const n of link === "TON" ? [1, 5, 10] : [5, 10, 50]) {
+          d.seq.pkg += 1;
+          d.packages.push({ id: d.seq.pkg, gameId: g.id, name: `${n} ${link}`, price: 0, active: true, sku: "", coins: n });
+        }
+      }
+    }
+    d.settings.seededV4 = true;
+    changed = true;
+  }
+  if (changed) fs.writeFileSync(FILE, JSON.stringify(d, null, 2));
+  return d;
+}
+
+let db = migrate(load());
 
 const data = () => db;
 

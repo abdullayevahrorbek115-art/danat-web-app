@@ -4,17 +4,17 @@ const { data, save, nextId } = require("./db");
 const { isAdmin, isMainAdmin, adminIds, allAdmins } = require("./config");
 const { esc, fmt, show, sleep, MENU } = require("./util");
 const provider = require("./provider");
-const apiSvc = require("./api");
-const payments = require("./payments");
-const report = require("./report");
 const { mainKb } = require("./user");
 const {
   completeOrder,
   cancelOrder,
   safeSend,
+  sendTopup,
   adminOrderText,
   orderKb,
 } = require("./orders");
+const { KINDS, NETWORKS, kindOf, validWallet } = require("./targets");
+const cur = require("./currency");
 
 const admin = new Composer();
 const adm = admin.filter((ctx) => isAdmin(ctx.from && ctx.from.id));
@@ -24,7 +24,6 @@ const reset = (ctx) => {
   ctx.session.tmp = {};
 };
 const findGame = (id) => data().games.find((g) => g.id === Number(id));
-const apiOn = () => data().settings.providerMode === "api";
 const findPkg = (id) => data().packages.find((p) => p.id === Number(id));
 const parseNum = (t) => parseInt(String(t).replace(/[\s,._]/g, ""), 10);
 
@@ -59,10 +58,7 @@ const panelKb = () =>
     .text("🔌 Provayder", "a:prov")
     .text("🔘 Tugmalar", "a:btns")
     .row()
-    .text("💳 To'lov tizimlari", "a:pay")
-    .text("💰 Hisobot", "a:rep")
-    .row()
-    .text("🔌 API (mijozlar)", "a:akl");
+    .text("💱 Valyutalar", "a:cur");
 
 async function panel(ctx) {
   reset(ctx);
@@ -72,7 +68,7 @@ async function panel(ctx) {
 // "a:" bilan boshlanadigan har bir tugma bosilganda kutilayotgan kiritish bekor bo'ladi
 adm.on("callback_query:data", async (ctx, next) => {
   const d = ctx.callbackQuery.data;
-  if (d.startsWith("a:") && d !== "a:bcy" && !d.startsWith("a:bf")) reset(ctx);
+  if (d.startsWith("a:") && d !== "a:bcy") reset(ctx);
   await next();
 });
 
@@ -97,41 +93,123 @@ async function gamesList(ctx) {
   data().games.forEach((g) =>
     kb.text(`${g.active ? "✅" : "🚫"} ${g.emoji} ${g.name}`, `a:g:${g.id}`).row()
   );
-  kb.text("➕ O'yin qo'shish", "a:gn").row();
-  kb.text("⭐ Telegram Premium/Stars qo'shish", "a:gtg").row().text("⬅️ Orqaga", "a:home");
+  kb.text("➕ O'yin qo'shish", "a:gn").row().text("⬅️ Orqaga", "a:home");
   await show(ctx, "🎮 <b>O'yinlar</b>\nTahrirlash uchun o'yinni tanlang:", kb);
 }
 
 async function gameMenu(ctx, id) {
   const g = findGame(id);
   if (!g) return gamesList(ctx);
-  const n = data().packages.filter((p) => p.gameId === g.id).length;
-  const text =
-    `${g.emoji} <b>${esc(g.name)}</b>\n` +
-    `Holat: ${g.active ? "✅ yoqilgan" : "🚫 o'chirilgan"}\n` +
-    `Turi: ${g.kind === "tg" ? "⭐ Telegram (username so'raladi)" : "🎮 O'yin (Player ID so'raladi)"}\n` +
-    `Server ID so'rash: ${g.needsServer ? "ha" : "yo'q"}\n` +
-    (apiOn() ? `Provayder kodi: ${g.providerCode ? "<code>" + esc(g.providerCode) + "</code>" : "—"}\n` : "") +
-    `Paketlar: ${n} ta`;
-  const kb = new InlineKeyboard()
-    .text(`📦 Paketlar (${n})`, `a:pl:${g.id}`)
-    .row()
-    .text("➕ Paket qo'shish", `a:pn:${g.id}`)
-    .row()
-    .text("✏️ Nomi", `a:ge:${g.id}`);
-  if (apiOn()) kb.text("🔑 Provayder kodi", `a:gc:${g.id}`);
-  kb.row()
-    .text(g.needsServer ? "🌐 Server ID: yoqilgan" : "🌐 Server ID: o'chiq", `a:gs:${g.id}`)
-    .row()
-    .text(g.kind === "tg" ? "⭐ Turi: Telegram (username)" : "🎮 Turi: O'yin (ID)", `a:gk:${g.id}`)
+  const n = data().packages.filter((p) => p.gameId === g.id && !p.custom).length;
+  const kind = kindOf(g);
+  const info = [
+    `${g.emoji} <b>${esc(g.name)}</b>`,
+    `Holat: ${g.active ? "✅ yoqilgan" : "🚫 o'chirilgan"}`,
+    `Turi: ${KINDS[kind]}`,
+  ];
+  if (kind === "id") {
+    info.push(`ID formati: ${g.idFormat === "any" ? "harf va raqam" : "faqat raqam"}`);
+    info.push(`Server ID so'rash: ${g.needsServer ? "ha" : "yo'q"}`);
+    info.push(`Provayder kodi: ${g.providerCode ? "<code>" + esc(g.providerCode) + "</code>" : "—"}`);
+  }
+  if (kind === "wallet") {
+    info.push(`Tarmoq: ${NETWORKS[g.network] || "—"}`);
+    const c = g.curCode ? cur.find(g.curCode) : null;
+    info.push(`💱 Narx kursi: ${c ? esc(c.name) + (c.rate > 0 ? ` (1 = ${fmt(c.rate)}, ustama ${c.sellMarkup || 0}%)` : " — kurs kiritilmagan!") : "yo'q (narx qo'lda)"}`);
+  }
+  info.push(`Paketlar: ${n} ta`);
+
+  const kb = new InlineKeyboard().text(`📦 Paketlar (${n})`, `a:pl:${g.id}`).row();
+  if (kind === "gift") kb.text("🎁 Telegram giftlarni yuklash", `a:gf:${g.id}`).row();
+  else kb.text("➕ Paket qo'shish", `a:pn:${g.id}`).row();
+  kb.text(`🧩 Turi: ${KINDS[kind]}`, `a:gk:${g.id}`).row();
+  if (kind === "id") {
+    kb.text(g.idFormat === "any" ? "🔤 ID: harf+raqam" : "🔢 ID: faqat raqam", `a:gi:${g.id}`).row();
+    kb.text(g.needsServer ? "🌐 Server ID: yoqilgan" : "🌐 Server ID: o'chiq", `a:gs:${g.id}`).row();
+    kb.text("🔑 Provayder kodi", `a:gc:${g.id}`).row();
+  }
+  if (kind === "wallet") {
+    kb.text(`🔗 Tarmoq: ${NETWORKS[g.network] || "—"}`, `a:gw:${g.id}`).row();
+    kb.text(`💱 Narx kursi: ${g.curCode || "qo'lda"}`, `a:gv:${g.id}`).row();
+  }
+  kb.text("✏️ Nomi", `a:ge:${g.id}`)
     .row()
     .text(g.active ? "🚫 Vaqtincha o'chirish" : "✅ Yoqish", `a:gt:${g.id}`)
     .row()
     .text("🗑 Butunlay o'chirish", `a:gd:${g.id}`)
     .row()
     .text("⬅️ Orqaga", "a:games");
-  await show(ctx, text, kb);
+  await show(ctx, info.join("\n"), kb);
 }
+
+// Tugma bosilganda navbatdagi qiymatga o'tadi
+const nextOf = (obj, cur) => {
+  const keys = Object.keys(obj);
+  return keys[(keys.indexOf(cur) + 1) % keys.length];
+};
+async function editGame(ctx, change) {
+  const g = findGame(ctx.match[1]);
+  if (g) { change(g); save(); }
+  await ctx.answerCallbackQuery();
+  await gameMenu(ctx, ctx.match[1]);
+}
+adm.callbackQuery(/^a:gk:(\d+)$/, (ctx) =>
+  editGame(ctx, (g) => {
+    g.kind = nextOf(KINDS, kindOf(g));
+    if (g.kind === "wallet" && !g.network) g.network = "ton";
+  })
+);
+adm.callbackQuery(/^a:gw:(\d+)$/, (ctx) => editGame(ctx, (g) => { g.network = nextOf(NETWORKS, g.network); }));
+adm.callbackQuery(/^a:gv:(\d+)$/, (ctx) =>
+  editGame(ctx, (g) => {
+    const opts = ["", ...cur.list().map((c) => c.code)];
+    g.curCode = opts[(opts.indexOf(g.curCode || "") + 1) % opts.length];
+  })
+);
+adm.callbackQuery(/^a:gi:(\d+)$/, (ctx) => editGame(ctx, (g) => { g.idFormat = g.idFormat === "any" ? "digits" : "any"; }));
+
+// ---------- Telegram giftlar ----------
+adm.callbackQuery(/^a:gf:(\d+)$/, async (ctx) => {
+  await ctx.answerCallbackQuery();
+  const gameId = Number(ctx.match[1]);
+  let gifts;
+  try {
+    ({ gifts } = await ctx.api.raw.getAvailableGifts());
+  } catch (e) {
+    return ctx.reply("❌ Giftlar ro'yxatini olib bo'lmadi: " + (e.description || e.message));
+  }
+  let balance = "noma'lum";
+  try { balance = (await ctx.api.raw.getMyStarBalance()).amount + " ⭐"; } catch (e) { /* ixtiyoriy */ }
+  const kb = new InlineKeyboard();
+  gifts
+    .filter((g) => g.remaining_count !== 0)
+    .slice(0, 40)
+    .forEach((g, i) => {
+      kb.text(`${(g.sticker && g.sticker.emoji) || "🎁"} ${g.star_count} ⭐`, `a:gfa:${gameId}:${g.id}`);
+      if (i % 3 === 2) kb.row();
+    });
+  kb.row().text("⬅️ Orqaga", `a:g:${gameId}`);
+  await show(
+    ctx,
+    `🎁 <b>Telegram giftlar</b>\nBot balansi: <b>${balance}</b>\n\nSotuvga qo'shiladigan giftni tanlang. Gift <b>botning Stars balansidan</b> yuboriladi.`,
+    kb
+  );
+});
+adm.callbackQuery(/^a:gfa:(\d+):(\d+)$/, async (ctx) => {
+  const [, gameId, giftId] = ctx.match;
+  let gift;
+  try {
+    gift = (await ctx.api.raw.getAvailableGifts()).gifts.find((g) => g.id === giftId);
+  } catch (e) { /* pastda xabar beriladi */ }
+  if (!gift) return ctx.answerCallbackQuery({ text: "Bu gift hozir mavjud emas", show_alert: true });
+  const name = `${(gift.sticker && gift.sticker.emoji) || "🎁"} Gift ${gift.star_count}⭐`;
+  await ask(
+    ctx,
+    "adm:giftprice",
+    { gameId: Number(gameId), giftId, name },
+    `💵 <b>${esc(name)}</b> sotuv narxini yuboring (so'mda, faqat raqam):`
+  );
+});
 
 adm.callbackQuery("a:games", async (ctx) => { await ctx.answerCallbackQuery(); await gamesList(ctx); });
 adm.callbackQuery(/^a:g:(\d+)$/, async (ctx) => { await ctx.answerCallbackQuery(); await gameMenu(ctx, ctx.match[1]); });
@@ -145,27 +223,6 @@ adm.callbackQuery(/^a:gs:(\d+)$/, async (ctx) => {
   if (g) { g.needsServer = !g.needsServer; save(); }
   await ctx.answerCallbackQuery();
   await gameMenu(ctx, ctx.match[1]);
-});
-adm.callbackQuery(/^a:gk:(\d+)$/, async (ctx) => {
-  const g = findGame(ctx.match[1]);
-  if (g) {
-    g.kind = g.kind === "tg" ? "game" : "tg";
-    if (g.kind === "tg") g.needsServer = false;
-    save();
-  }
-  await ctx.answerCallbackQuery();
-  await gameMenu(ctx, ctx.match[1]);
-});
-adm.callbackQuery("a:gtg", async (ctx) => {
-  let added = 0;
-  for (const [name, emoji] of [["Telegram Premium", "💎"], ["Telegram Stars", "⭐"]]) {
-    if (data().games.some((g) => g.name === name)) continue;
-    data().games.push({ id: nextId("game"), name, emoji, needsServer: false, active: true, providerCode: "", kind: "tg" });
-    added++;
-  }
-  save();
-  await ctx.answerCallbackQuery({ text: added ? "✅ Qo'shildi. Endi paketlarni kiriting." : "Ular allaqachon bor", show_alert: !!added });
-  await gamesList(ctx);
 });
 adm.callbackQuery(/^a:gt:(\d+)$/, async (ctx) => {
   const g = findGame(ctx.match[1]);
@@ -195,10 +252,11 @@ async function packagesList(ctx, gameId) {
   if (!g) return gamesList(ctx);
   const kb = new InlineKeyboard();
   data()
-    .packages.filter((p) => p.gameId === g.id)
-    .forEach((p) => kb.text(`${p.active ? "✅" : "🚫"} ${p.name} — ${fmt(p.price)}`, `a:p:${p.id}`).row());
-  kb.text("➕ Paket qo'shish", `a:pn:${g.id}`).row();
-  kb.text("📝 Ko'p paketni birdan qo'shish", `a:pb:${g.id}`).row().text("⬅️ Orqaga", `a:g:${g.id}`);
+    .packages.filter((p) => p.gameId === g.id && !p.custom)
+    .forEach((p) => kb.text(`${p.active ? "✅" : "🚫"} ${p.name} — ${fmt(cur.priceOf(g, p))}`, `a:p:${p.id}`).row());
+  if (kindOf(g) === "gift") kb.text("🎁 Telegram giftlarni yuklash", `a:gf:${g.id}`).row();
+  else kb.text("➕ Paket qo'shish", `a:pn:${g.id}`).row();
+  kb.text("⬅️ Orqaga", `a:g:${g.id}`);
   await show(ctx, `📦 <b>${esc(g.name)}</b> paketlari:`, kb);
 }
 
@@ -207,37 +265,26 @@ async function pkgMenu(ctx, id) {
   if (!p) return gamesList(ctx);
   const g = findGame(p.gameId);
   const text =
-    `📦 <b>${esc(p.name)}</b>\n🎮 ${esc(g ? g.name : "?")}\n💵 Narx: <b>${fmt(p.price)}</b>\n` +
+    `📦 <b>${esc(p.name)}</b>\n🎮 ${esc(g ? g.name : "?")}\n💵 Narx: <b>${fmt(cur.priceOf(g, p))}</b>${p.coins ? ` (${cur.fmtAmt(p.coins)} × kurs)` : ""}\n` +
     `Holat: ${p.active ? "✅ yoqilgan" : "🚫 o'chirilgan"}\n` +
-    (apiOn() ? `Provayder SKU: ${p.sku ? "<code>" + esc(p.sku) + "</code>" : "—"}\n` : "") +
-    `Yetkazish: ${p.delivery === "code" ? "🎟 avtomatik kod (ombor: " + (p.stock || []).length + " ta)" : "👤 ID bo'yicha (qo'lda" + (apiOn() ? " yoki API" : "") + ")"}\n` +
-    `Tannarx: ${p.cost ? fmt(p.cost) : "—"} <i>(hisobotda foyda hisoblash uchun)</i>`;
+    `Provayder SKU: ${p.sku ? "<code>" + esc(p.sku) + "</code>" : "—"}`;
   const kb = new InlineKeyboard()
     .text("✏️ Nomi", `a:pe:${p.id}`)
     .text("💵 Narxi", `a:pp:${p.id}`)
     .row()
-    .text(p.delivery === "code" ? "🎟 Turi: avto kod" : "👤 Turi: ID bo'yicha", `a:sd:${p.id}`)
-    .row();
-  if (p.delivery === "code") kb.text(`🗂 Kod ombori (${(p.stock || []).length})`, `a:sk:${p.id}`).row();
-  if (apiOn()) kb.text("🔑 Provayder SKU", `a:pk:${p.id}`);
-  kb.text("💰 Tannarx", `a:pco:${p.id}`)
+    .text("🔑 Provayder SKU", `a:pk:${p.id}`)
     .row()
     .text(p.active ? "🚫 O'chirib qo'yish" : "✅ Yoqish", `a:pt:${p.id}`)
     .row()
     .text("🗑 O'chirish", `a:pd:${p.id}`)
     .row()
     .text("⬅️ Orqaga", `a:pl:${p.gameId}`);
+  if (g && kindOf(g) === "wallet" && g.curCode) {
+    kb.inline_keyboard.splice(1, 0, [{ text: "🪙 Miqdori (kursdan)", callback_data: `a:pc:${p.id}` }]);
+  }
   await show(ctx, text, kb);
 }
 
-adm.callbackQuery(/^a:pb:(\d+)$/, (ctx) =>
-  ask(
-    ctx,
-    "adm:pbulk",
-    { gameId: Number(ctx.match[1]) },
-    "📝 Paketlarni bitta xabarda yuboring — <b>har qatorga bitta paket</b>: nomi va narxi (so'mda).\n\nMasalan:\n<code>60 UC - 12000\n325 UC - 60000\n660 UC - 120000</code>"
-  )
-);
 adm.callbackQuery(/^a:pl:(\d+)$/, async (ctx) => { await ctx.answerCallbackQuery(); await packagesList(ctx, ctx.match[1]); });
 adm.callbackQuery(/^a:p:(\d+)$/, async (ctx) => { await ctx.answerCallbackQuery(); await pkgMenu(ctx, ctx.match[1]); });
 adm.callbackQuery(/^a:pn:(\d+)$/, (ctx) =>
@@ -245,39 +292,12 @@ adm.callbackQuery(/^a:pn:(\d+)$/, (ctx) =>
 );
 adm.callbackQuery(/^a:pe:(\d+)$/, (ctx) => ask(ctx, "adm:pedit", { id: ctx.match[1] }, "✏️ Paketning yangi nomini yuboring:"));
 adm.callbackQuery(/^a:pp:(\d+)$/, (ctx) => ask(ctx, "adm:pnewprice", { id: ctx.match[1] }, "💵 Yangi narxni yuboring (so'mda, faqat raqam):"));
+adm.callbackQuery(/^a:pc:(\d+)$/, (ctx) =>
+  ask(ctx, "adm:pcoinedit", { id: ctx.match[1] }, "🪙 Paketdagi miqdorni yuboring (masalan <code>1</code>). Narx kursdan hisoblanadi. Qo'lda narxga qaytish: <code>-</code>")
+);
 adm.callbackQuery(/^a:pk:(\d+)$/, (ctx) =>
   ask(ctx, "adm:psku", { id: ctx.match[1] }, "🔑 Provayderdagi paket kodini (SKU) yuboring (o'chirish uchun <code>-</code>):")
 );
-adm.callbackQuery(/^a:pco:(\d+)$/, (ctx) =>
-  ask(ctx, "adm:pcost", { id: ctx.match[1] }, "💰 Paketning tannarxini yuboring (so'mda — siz qancha to'laysiz). Olib tashlash uchun <code>0</code>:")
-);
-adm.callbackQuery(/^a:sd:(\d+)$/, async (ctx) => {
-  const p = findPkg(ctx.match[1]);
-  if (p) { p.delivery = p.delivery === "code" ? "" : "code"; if (!p.stock) p.stock = []; save(); }
-  await ctx.answerCallbackQuery();
-  await pkgMenu(ctx, ctx.match[1]);
-});
-adm.callbackQuery(/^a:sk:(\d+)$/, async (ctx) => {
-  const p = findPkg(ctx.match[1]);
-  if (!p) return ctx.answerCallbackQuery();
-  await ctx.answerCallbackQuery();
-  const kb = new InlineKeyboard()
-    .text("➕ Kod qo'shish", `a:ska:${p.id}`)
-    .row()
-    .text("🧹 Omborni tozalash", `a:skc:${p.id}`)
-    .row()
-    .text("⬅️ Orqaga", `a:p:${p.id}`);
-  await show(ctx, `🗂 <b>${esc(p.name)}</b> — kod ombori: <b>${(p.stock || []).length}</b> ta kod.\nMijoz sotib olganda kod shu yerdan avtomatik yuboriladi.`, kb);
-});
-adm.callbackQuery(/^a:ska:(\d+)$/, (ctx) =>
-  ask(ctx, "adm:stock", { id: ctx.match[1] }, "🎟 Kodlarni yuboring — <b>har qatorga bitta kod</b> (bir nechta qator yozishingiz mumkin):")
-);
-adm.callbackQuery(/^a:skc:(\d+)$/, async (ctx) => {
-  const p = findPkg(ctx.match[1]);
-  if (p) { p.stock = []; save(); }
-  await ctx.answerCallbackQuery({ text: "Ombor tozalandi" });
-  await pkgMenu(ctx, ctx.match[1]);
-});
 adm.callbackQuery(/^a:pt:(\d+)$/, async (ctx) => {
   const p = findPkg(ctx.match[1]);
   if (p) { p.active = !p.active; save(); }
@@ -328,6 +348,15 @@ adm.callbackQuery("a:orders", async (ctx) => {
   }
 });
 
+adm.callbackQuery(/^a:on:(\d+)$/, async (ctx) => {
+  const o = data().orders.find((x) => x.id === Number(ctx.match[1]));
+  if (!o || o.status !== "pending") {
+    return ctx.answerCallbackQuery({ text: "Bu buyurtma allaqachon yopilgan", show_alert: true });
+  }
+  const what = ["id", "account"].includes(kindOf(o)) ? "o'yinchining nikini" : "izohni (masalan, tranzaksiya hash)";
+  await ask(ctx, "adm:onote", { id: o.id }, `📝 Buyurtma #${o.id} uchun ${what} yuboring:`);
+});
+
 adm.callbackQuery(/^a:od:(\d+)$/, async (ctx) => {
   const o = data().orders.find((x) => x.id === Number(ctx.match[1]));
   if (!o || o.status !== "pending") {
@@ -356,11 +385,9 @@ adm.callbackQuery("a:topups", async (ctx) => {
     reply_markup: new InlineKeyboard().text("⬅️ Panel", "a:home"),
   });
   for (const t of list.slice(0, 15)) {
-    const u = data().users[t.userId] || {};
-    const caption = `💳 To'lov #${t.id}\n👤 ${u.name || ""} ${u.username ? "@" + u.username : ""} (ID: ${t.userId})\n💵 ${fmt(t.amount)}`;
     const kb = new InlineKeyboard().text("✅ Tasdiqlash", `a:ta:${t.id}`).text("❌ Rad etish", `a:tr:${t.id}`);
     try {
-      await ctx.api.sendPhoto(ctx.from.id, t.fileId, { caption, reply_markup: kb });
+      await sendTopup(ctx.api, ctx.from.id, t, kb);
     } catch (e) {
       console.error(e.message);
     }
@@ -374,14 +401,19 @@ adm.callbackQuery(/^a:ta:(\d+)$/, async (ctx) => {
   }
   const u = data().users[t.userId];
   t.status = "approved";
-  t.approvedAt = Date.now();
   t.by = ctx.from.id;
+  if (u) u.balance += t.amount;
   // Do'st taklif bonusi: taklif qilingan foydalanuvchining birinchi tasdiqlangan to'ldirishi uchun
-  const { inviter, bonus } = u ? payments.grantBalance(u, t.amount) : { inviter: null, bonus: 0 };
+  const bonus = data().settings.refBonus;
+  const inviter = u && u.refBy && !u.refPaid ? data().users[u.refBy] : null;
+  if (u && inviter && bonus > 0) {
+    u.refPaid = true;
+    inviter.balance += bonus;
+  }
   save();
   await ctx.answerCallbackQuery({ text: "Tasdiqlandi" });
   await markDone(ctx, `\n\n✅ Tasdiqlandi (${ctx.from.first_name})`);
-  if (inviter) {
+  if (u && inviter && bonus > 0) {
     await safeSend(
       ctx.api,
       inviter.id,
@@ -576,83 +608,6 @@ adm.callbackQuery("a:cod", async (ctx) => {
   await chanScreen(ctx);
 });
 
-// ---------- API (mijozlarga kalit berish) ----------
-const apiKeyMsg = (key) =>
-  `🔑 <b>Sizga API kalit berildi</b>\n<code>${key}</code>\n\nManzil: <code>${esc(apiSvc.baseUrl())}</code>\n⚠️ Kalitni hech kimga bermang va xabarni saqlab qo'ying — u boshqa ko'rsatilmaydi.\n\n` + apiSvc.docsText();
-
-async function apiScreen(ctx) {
-  const all = Object.values(data().users);
-  const withKey = all.filter((u) => u.apiHash);
-  const reqs = all.filter((u) => u.apiReq && !u.apiHash);
-  const kb = new InlineKeyboard();
-  reqs.forEach((u) => kb.text(`📨 So'rov: ${u.name || u.id}`, `a:aku:${u.id}`).row());
-  withKey.forEach((u) => kb.text(`🔑 ${u.name || "Foydalanuvchi"} (${u.id})`, `a:aku:${u.id}`).row());
-  kb.text("➕ ID bo'yicha API berish", "a:akn").row();
-  kb.text(apiSvc.enabled() ? "🟢 API: yoqilgan (o'chirish)" : "🔴 API: o'chiq (yoqish)", "a:ake").row();
-  kb.text(data().settings.apiShowSku ? "🔓 SKU/provayder kodi: ko'rinadi" : "🔒 SKU/provayder kodi: yashirin", "a:aks").row();
-  kb.text("⬅️ Orqaga", "a:home");
-  await show(
-    ctx,
-    `🔌 <b>API (mijozlar uchun)</b>\nManzil: <code>${esc(apiSvc.baseUrl())}</code>\nAPI egalari: ${withKey.length} ta • So'rovlar: ${reqs.length} ta\n\nFoydalanuvchi botdagi «🔌 API» tugmasi orqali so'raydi, siz shu yerdan tasdiqlaysiz. API orqali buyurtmalar foydalanuvchining bot balansidan to'lanadi.`,
-    kb
-  );
-}
-async function giveKey(ctx, u) {
-  const key = apiSvc.issueKey(u);
-  await safeSend(ctx.api, u.id, apiKeyMsg(key));
-}
-adm.callbackQuery("a:akl", async (ctx) => { await ctx.answerCallbackQuery(); await apiScreen(ctx); });
-adm.callbackQuery("a:ake", async (ctx) => {
-  data().settings.apiEnabled = !apiSvc.enabled();
-  save();
-  await ctx.answerCallbackQuery({ text: apiSvc.enabled() ? "API yoqildi" : "API o'chirildi" });
-  await apiScreen(ctx);
-});
-adm.callbackQuery("a:aks", async (ctx) => {
-  if (!(await mainOnly(ctx))) return;
-  data().settings.apiShowSku = !data().settings.apiShowSku;
-  save();
-  await ctx.answerCallbackQuery({ text: data().settings.apiShowSku ? "Endi API da SKU va provayder kodi ko'rinadi" : "SKU va provayder kodi yashirildi", show_alert: true });
-  await apiScreen(ctx);
-});
-adm.callbackQuery("a:akn", (ctx) => ask(ctx, "adm:apiuser", {}, "👤 API beriladigan foydalanuvchining Telegram ID sini yuboring (u botga /start bosgan bo'lishi kerak):"));
-adm.callbackQuery(/^a:aku:(\d+)$/, async (ctx) => {
-  const u = data().users[ctx.match[1]];
-  if (!u) return ctx.answerCallbackQuery({ text: "Foydalanuvchi topilmadi", show_alert: true });
-  await ctx.answerCallbackQuery();
-  const kb = new InlineKeyboard()
-    .text(u.apiHash ? "🔄 Yangi kalit berish" : "✅ Kalit berish", `a:akg:${u.id}`)
-    .row();
-  if (u.apiHash) kb.text("🗑 API ni olib tashlash", `a:akd:${u.id}`).row();
-  kb.text("⬅️ Orqaga", "a:akl");
-  const apiOrders = data().orders.filter((o) => o.userId === u.id && o.via === "api").length;
-  await show(ctx, `👤 ${esc(u.name || "")} ${u.username ? "@" + esc(u.username) : ""} (<code>${u.id}</code>)\n💰 Balans: ${fmt(u.balance)}\n🔌 API: ${u.apiHash ? "ulangan" : u.apiReq ? "so'rov yuborgan" : "yo'q"}\nAPI orqali buyurtmalar: ${apiOrders} ta`, kb);
-});
-adm.callbackQuery(/^a:akg:(\d+)$/, async (ctx) => {
-  const u = data().users[ctx.match[1]];
-  if (!u) return ctx.answerCallbackQuery({ text: "Foydalanuvchi topilmadi", show_alert: true });
-  await giveKey(ctx, u);
-  await ctx.answerCallbackQuery({ text: "Kalit foydalanuvchiga yuborildi" });
-});
-adm.callbackQuery(/^a:akr:(\d+)$/, async (ctx) => {
-  const u = data().users[ctx.match[1]];
-  if (u && !u.apiHash) {
-    delete u.apiReq;
-    save();
-    await safeSend(ctx.api, u.id, "😔 API so'rovingiz rad etildi. Savollar bo'lsa admin bilan bog'laning: " + esc(data().settings.contact));
-  }
-  await ctx.answerCallbackQuery({ text: "Rad etildi" });
-});
-adm.callbackQuery(/^a:akd:(\d+)$/, async (ctx) => {
-  const u = data().users[ctx.match[1]];
-  if (u) {
-    apiSvc.revokeKey(u);
-    await safeSend(ctx.api, u.id, "ℹ️ API kalitingiz o'chirildi.");
-  }
-  await ctx.answerCallbackQuery({ text: "Olib tashlandi" });
-  await apiScreen(ctx);
-});
-
 // ---------- Adminlar (faqat bosh adminlar boshqaradi) ----------
 async function mainOnly(ctx) {
   if (isMainAdmin(ctx.from.id)) return true;
@@ -764,10 +719,7 @@ async function provScreen(ctx, group = "main") {
       kb.text(PLABEL[k], `a:pf:${k}`);
       if (i % 2 === 1) kb.row();
     });
-    kb.row().text("⚡ Ludovex ni ulash", "a:plx").row();
-    kb.text("📋 Ludovex katalogi (kod va SKU)", "a:plc").row();
-    kb.text("📥 Bir nechta o'yinni birdan import", "a:plm").row();
-    kb.text("🔎 ID tekshirish sozlamasi", "a:pg:check").row();
+    kb.row().text("🔎 ID tekshirish sozlamasi", "a:pg:check").row();
     kb.text("📦 Buyurtma sozlamasi", "a:pg:order").row();
     kb.text("🧪 ID tekshirishni sinash", "a:pt").row();
     kb.text("⬅️ Orqaga", "a:home");
@@ -780,76 +732,6 @@ async function provScreen(ctx, group = "main") {
   await show(ctx, text, kb);
 }
 
-// Ludovex: bir tugma bilan sozlash va katalogdan provayder kodi / SKU ni topish
-const lxCache = new Map(); // adminId -> [{key,name}]
-adm.callbackQuery("a:plx", async (ctx) => {
-  if (!(await mainOnly(ctx))) return;
-  const st = data().settings;
-  st.provider = { ...(st.provider || {}), ...provider.LUDOVEX };
-  st.providerMode = "api";
-  save();
-  await ask(
-    ctx,
-    "adm:pf",
-    { key: "key" },
-    "⚡ Ludovex sozlamalari qo'yildi va rejim API ga o'tdi.\n\n🔑 Endi Ludovex kabinetidan (Кабинет → API-ключи) olgan API kalitingizni yuboring. Kalitga <b>read</b> va <b>order</b> ruxsatlarini bering. Xabaringiz xavfsizlik uchun o'chiriladi."
-  );
-});
-adm.callbackQuery("a:plm", async (ctx) => {
-  if (!(await mainOnly(ctx))) return;
-  await ask(
-    ctx,
-    "adm:lxm",
-    {},
-    "📥 Birinchi qatorga <b>kurs va ustama foiz</b>, keyingi qatorlarga o'yin nomlarini yozing (har qatorga bitta, 10 tagacha):\n\n<code>12800 10\nfree fire cis\nmobile legends uz\npubg mobile auto</code>\n\nBot har bir o'yinni katalogdan topib, barcha paketlarini narxi bilan qo'shadi. Noaniq yoki topilmaganlarini alohida aytadi."
-  );
-});
-adm.callbackQuery("a:plc", async (ctx) => {
-  if (!(await mainOnly(ctx))) return;
-  await ask(ctx, "adm:lxs", {}, "📋 O'yin nomining bir qismini yozing (masalan <code>pubg</code>) yoki hammasini ko'rish uchun <code>*</code> yuboring:");
-});
-adm.callbackQuery(/^a:plv:(\d+)$/, async (ctx) => {
-  if (!(await mainOnly(ctx))) return;
-  const g = (lxCache.get(ctx.from.id) || [])[Number(ctx.match[1])];
-  if (!g) return ctx.answerCallbackQuery({ text: "Qaytadan qidiring", show_alert: true });
-  await ctx.answerCallbackQuery();
-  try {
-    const r = await provider.offers(g.key);
-    const head = `🎮 <b>${esc(g.name || "O'yin")}</b>\nProvayder kodi (o'yinga yozing):\n<code>${esc(g.key)}</code>\n\n`;
-    if (!r.offers.length) {
-      return ctx.reply(head + "Paketlar taniy olinmadi. Xom javob:\n<pre>" + esc(r.raw.slice(0, 1500)) + "</pre>", { parse_mode: "HTML" });
-    }
-    // SKU lar juda uzun (≈100 belgi), shuning uchun ro'yxatda faqat nomi va narxi; SKU larni import o'zi yozadi
-    const lines = r.offers.map((o, i) => `${i + 1}. ${esc(o.name || "?")}${o.price !== "" ? " — " + esc(String(o.price)) + " USDT" : ""}`);
-    const chunks = [];
-    let cur = "";
-    for (const ln of lines) {
-      if ((cur + ln + "\n").length > 3300) { chunks.push(cur); cur = ""; }
-      cur += ln + "\n";
-    }
-    if (cur) chunks.push(cur);
-    const intro = head + `Paketlar: <b>${r.offers.length}</b> ta. SKU lar juda uzun, shuning uchun ularni quyidagi tugma o'zi yozadi.\n\n`;
-    await ctx.reply(intro + chunks[0], {
-      parse_mode: "HTML",
-      reply_markup: new InlineKeyboard().text("📥 Hammasini botga avtomatik qo'shish", `a:pli:${ctx.match[1]}`),
-    });
-    for (const c of chunks.slice(1, 6)) await ctx.reply(c, { parse_mode: "HTML" });
-  } catch (e) {
-    await ctx.reply("❌ Xato: " + esc(e.message), { parse_mode: "HTML" });
-  }
-});
-
-adm.callbackQuery(/^a:pli:(\d+)$/, async (ctx) => {
-  if (!(await mainOnly(ctx))) return;
-  const g = (lxCache.get(ctx.from.id) || [])[Number(ctx.match[1])];
-  if (!g) return ctx.answerCallbackQuery({ text: "Qaytadan qidiring", show_alert: true });
-  await ask(
-    ctx,
-    "adm:lxi",
-    { key: g.key, name: g.name },
-    "📥 Import: <b>kurs</b> va <b>ustama foiz</b> ni bo'sh joy bilan yuboring.\n\nMasalan <code>12800 10</code> — 1 USDT = 12 800 so'm, ustama 10%.\nPaket narxi: Ludovex narxi × kurs × (1 + ustama), 100 so'mgacha yaxlitlanadi. Tannarx ham yoziladi (hisobotda foyda chiqadi)."
-  );
-});
 adm.callbackQuery("a:prov", async (ctx) => {
   if (!(await mainOnly(ctx))) return;
   await ctx.answerCallbackQuery();
@@ -890,195 +772,26 @@ adm.callbackQuery("a:pt", async (ctx) => {
   );
 });
 
-// ---------- To'lov tizimlari (faqat bosh adminlar) ----------
-const maskSecret = (v) => (v ? "••••" + String(v).slice(-4) : "—");
-
-async function paySysScreen(ctx) {
-  const c = payments.pcfg();
-  const state = (sys) => {
-    if (!c[sys].enabled) return "🚫 o'chiq";
-    return payments.isReady(sys) ? "✅ ishlayapti" : "⚠️ sozlanmagan";
-  };
-  const kb = new InlineKeyboard();
-  for (const [id, sys] of Object.entries(payments.SYSTEMS)) kb.text(`${sys.icon} ${sys.label}: ${state(id)}`, `a:ps:${id}`).row();
-  kb.text(c.card.auto ? "🏦 Karta (avto, noyob summa): ✅" : "🏦 Karta (avto, noyob summa): 🚫", "a:pcard").row();
-  kb.text(c.card.enabled !== false ? "💳 Kartaga o'tkazish (chek): ✅" : "💳 Kartaga o'tkazish (chek): 🚫", "a:psc").row();
-  kb.text("⬅️ Orqaga", "a:home");
-  await show(
-    ctx,
-    "💳 <b>To'lov tizimlari</b>\n\nAvtomatik tizimlarda mijoz to'lagach balans <b>o'zi</b> to'ldiriladi (admin tasdiqlashi shart emas).\n\n" +
-      `🟦 Click: ${state("click")}\n🟩 Payme: ${state("payme")}\n💳 Kartaga o'tkazish (chek, admin tasdiqlaydi): ${c.card.enabled !== false ? "✅ yoqilgan" : "🚫 o'chiq"}\n\n` +
-      "Tizimni tanlab, ma'lumotlarini kiriting va yoqing. Server manzili (webhook) kerak bo'ladi — u tizim sahifasida ko'rsatilgan.",
-    kb
-  );
-}
-
-async function paySysMenu(ctx, sys) {
-  const S = payments.SYSTEMS[sys];
-  if (!S) return paySysScreen(ctx);
-  const c = payments.pcfg()[sys];
-  const base = payments.baseUrl();
-  const lines = Object.entries(S.fields).map(([k, label]) => `${label}: <code>${S.secret.includes(k) ? maskSecret(c[k]) : esc(c[k] || "—")}</code>`);
-  const hook =
-    sys === "click"
-      ? `Click kabinetida (Prepare URL va Complete URL ikkalasiga ham):\n<code>${esc(base)}/click</code>`
-      : `Payme kabinetida «Endpoint URL»:\n<code>${esc(base)}/payme</code>\nKassadagi hisob maydoni nomi: <code>order_id</code>`;
-  const kb = new InlineKeyboard();
-  kb.text(c.enabled ? "🚫 O'chirish" : "✅ Yoqish", `a:pst:${sys}`).row();
-  Object.entries(S.fields).forEach(([k, label]) => kb.text(`✏️ ${label}`, `a:psf:${sys}:${k}`).row());
-  kb.text("⬅️ Orqaga", "a:pay");
-  await show(
-    ctx,
-    `${S.icon} <b>${S.label}</b> — ${c.enabled ? "✅ yoqilgan" : "🚫 o'chiq"}\n\n${lines.join("\n")}\n\n${hook}\n\n` +
-      (process.env.PUBLIC_URL ? "" : "⚠️ <i>.env ga PUBLIC_URL (botingiz serveri manzili) yozilmagan — yuqoridagi SIZNING-DOMEN o'rniga haqiqiy manzilingizni qo'ying.</i>\n\n") +
-      "<i>Kalit va ma'lumotlarni faqat o'zingiz ko'rasiz. Kiritilgan xabaringiz xavfsizlik uchun o'chiriladi.</i>",
-    kb
-  );
-}
-
-adm.callbackQuery("a:pay", async (ctx) => {
-  if (!(await mainOnly(ctx))) return;
-  await ctx.answerCallbackQuery();
-  await paySysScreen(ctx);
-});
-adm.callbackQuery(/^a:ps:(click|payme)$/, async (ctx) => {
-  if (!(await mainOnly(ctx))) return;
-  await ctx.answerCallbackQuery();
-  await paySysMenu(ctx, ctx.match[1]);
-});
-async function cardAutoScreen(ctx) {
-  const c = payments.pcfg().card;
-  const base = payments.baseUrl();
-  const sec = payments.cardSecret();
-  const kb = new InlineKeyboard()
-    .text(c.auto ? "🚫 O'chirish" : "✅ Yoqish", "a:pcardt")
-    .row()
-    .text("⏱ Muddat (daqiqa)", "a:pcardm")
-    .row()
-    .text("🔑 Yangi maxfiy kalit", "a:pcards")
-    .row()
-    .text("⬅️ Orqaga", "a:pay");
-  await show(
-    ctx,
-    `🏦 <b>Karta (avto, noyob summa)</b> — ${c.auto ? "✅ yoqilgan" : "🚫 o'chiq"}\n\n` +
-      `Karta: <code>${esc(data().settings.cardNumber)}</code> (Sozlamalar → Karta raqami)\nMuddat: <b>${c.timeoutMin} daqiqa</b>\n\n` +
-      "Mijozga summa + 1–99 so'm (noyob) beriladi. Kartangizga shu summa tushgani haqida xabar quyidagi manzilga kelsa, balans avtomatik to'ldiriladi.\n\n" +
-      `📮 Kirim xabari manzili (POST):\n<code>${esc(base)}/card?secret=${sec}</code>\n\n` +
-      "Xabar tarkibi: JSON <code>{\"amount\": 50013}</code> yoki bank SMS matni (<code>{\"text\": \"...\"}</code> yoki oddiy matn). Telefondagi SMS/bildirishnoma yuboruvchi ilova yoki kirimni kuzatuvchi xizmat shu manzilga yuboradi. Faqat KIRIM xabarlarini yuboring.\n\n" +
-      "<i>Kalitni hech kimga bermang.</i>",
-    kb
-  );
-}
-adm.callbackQuery("a:pcard", async (ctx) => {
-  if (!(await mainOnly(ctx))) return;
-  await ctx.answerCallbackQuery();
-  await cardAutoScreen(ctx);
-});
-adm.callbackQuery("a:pcardt", async (ctx) => {
-  if (!(await mainOnly(ctx))) return;
-  const c = payments.pcfg().card;
-  payments.pset("card", "auto", !c.auto);
-  await ctx.answerCallbackQuery({ text: c.auto ? "O'chirildi" : "Yoqildi" });
-  await cardAutoScreen(ctx);
-});
-adm.callbackQuery("a:pcards", async (ctx) => {
-  if (!(await mainOnly(ctx))) return;
-  payments.pset("card", "secret", "");
-  await ctx.answerCallbackQuery({ text: "Yangi kalit yaratildi. Manzilni yangilang!", show_alert: true });
-  await cardAutoScreen(ctx);
-});
-adm.callbackQuery("a:pcardm", async (ctx) => {
-  if (!(await mainOnly(ctx))) return;
-  await ask(ctx, "adm:cardmin", {}, "⏱ Mijoz necha daqiqa ichida o'tkazishi kerak? (1–60, masalan 5):");
-});
-adm.callbackQuery("a:psc", async (ctx) => {
-  if (!(await mainOnly(ctx))) return;
-  const c = payments.pcfg();
-  payments.pset("card", "enabled", c.card.enabled === false);
-  await ctx.answerCallbackQuery({ text: c.card.enabled === false ? "Yoqildi" : "O'chirildi" });
-  await paySysScreen(ctx);
-});
-adm.callbackQuery(/^a:pst:(click|payme)$/, async (ctx) => {
-  if (!(await mainOnly(ctx))) return;
-  const sys = ctx.match[1];
-  const c = payments.pcfg()[sys];
-  if (!c.enabled) {
-    const miss = payments.missingFields(sys);
-    if (miss.length) {
-      return ctx.answerCallbackQuery({
-        text: "Avval to'ldiring: " + miss.map((k) => payments.SYSTEMS[sys].fields[k]).join(", "),
-        show_alert: true,
-      });
-    }
-  }
-  payments.pset(sys, "enabled", !c.enabled);
-  await ctx.answerCallbackQuery({ text: c.enabled ? "O'chirildi" : "Yoqildi" });
-  await paySysMenu(ctx, sys);
-});
-adm.callbackQuery(/^a:psf:(click|payme):(\w+)$/, async (ctx) => {
-  if (!(await mainOnly(ctx))) return;
-  const [, sys, key] = ctx.match;
-  const label = payments.SYSTEMS[sys].fields[key];
-  if (!label) return ctx.answerCallbackQuery();
-  await ask(ctx, "adm:payf", { sys, key }, `✏️ <b>${esc(label)}</b>\n\nYangi qiymatni yuboring (kabinetdan nusxa oling, bo'sh joysiz):`);
-});
-
 // ---------- Maxsus menyu tugmalari ----------
-// Tugma turlari: text, link, func, menu (ichida boshqa tugmalar bor ichki menyu).
-// Har bir tugmada parent (ota menyu id si, 0 = asosiy menyu) bor.
-const MAX_BUTTONS = 12; // asosiy menyuda
-const MAX_SUB = 20; // bitta ichki menyuda
-const BTN_ICON = { text: "📝", link: "🔗", func: "⚙️", menu: "📂" };
-const FUNCS = {
-  shop: "🎮 Donat olish (o'yinlar ro'yxati)",
-  bal: "💰 Hisobim",
-  orders: "📦 Buyurtmalarim",
-  topup: "💳 Hisobni to'ldirish (usulni mijoz tanlaydi)",
-  pay_click: "🟦 Click orqali to'ldirish",
-  pay_payme: "🟩 Payme orqali to'ldirish",
-  pay_card: "🏦 Kartaga o'tkazib to'ldirish (chek)",
-  pay_cardauto: "⏱ Kartaga o'tkazish (avto, noyob summa)",
-  promo: "🎁 Promo kod",
-  ref: "👥 Do'st taklif qilish",
-  help: "☎️ Aloqa",
-};
-const funcName = (fn) => {
-  if (FUNCS[fn]) return FUNCS[fn];
-  const m = /^game:(\d+)$/.exec(fn || "");
-  const g = m && findGame(m[1]);
-  return g ? `${g.emoji} ${g.name} bo'limi` : "?";
-};
+const MAX_BUTTONS = 12;
 
 function normContent(type, t) {
   const x = String(t).trim();
-  if (type === "menu") return x === "-" ? "" : x.length <= 500 ? x : null;
   if (type === "text") return x.length >= 1 && x.length <= 3000 ? x : null;
   if (/^@[A-Za-z0-9_]{5,}$/.test(x)) return "https://t.me/" + x.slice(1);
   return /^https?:\/\/\S+$/i.test(x) ? x : null;
 }
-const allBtns = () => data().settings.buttons || [];
-const findBtn = (id) => allBtns().find((b) => b.id === Number(id));
-const childBtns = (parent) => allBtns().filter((b) => (b.parent || 0) === Number(parent || 0));
-function descendantIds(id) {
-  const out = [Number(id)];
-  for (let i = 0; i < out.length; i++) childBtns(out[i]).forEach((c) => out.push(c.id));
-  return out;
-}
-const btnBack = (parent) => (parent ? `a:btd:${parent}` : "a:btns");
-
-function addButtons(kb, parent) {
-  kb.text("➕ Matnli", `a:btnew:text:${parent}`).text("➕ Havolali", `a:btnew:link:${parent}`).row();
-  kb.text("➕ Funksiyali", `a:btnew:func:${parent}`).text("➕ Ichki menyu", `a:btnew:menu:${parent}`).row();
-}
+const findBtn = (id) => (data().settings.buttons || []).find((b) => b.id === Number(id));
 
 async function btnScreen(ctx) {
+  const list = data().settings.buttons || [];
   const kb = new InlineKeyboard();
-  childBtns(0).forEach((b) => kb.text(`${BTN_ICON[b.type] || "📝"} ${b.label}`, `a:btd:${b.id}`).row());
-  addButtons(kb, 0);
+  list.forEach((b) => kb.text(`${b.type === "link" ? "🔗" : "📝"} ${b.label}`, `a:btd:${b.id}`).row());
+  kb.text("➕ Matnli tugma", "a:btnew:text").text("➕ Havolali tugma", "a:btnew:link").row();
   kb.text("⬅️ Orqaga", "a:home");
   await show(
     ctx,
-    "🔘 <b>Menyu tugmalari</b>\n📝 Matnli — bosilganda botdan xabar chiqadi (qoidalar, narxlar...).\n🔗 Havolali — bosilganda havola tugmasi chiqadi (kanal, sayt...).\n⚙️ Funksiyali — bot funksiyasi ishlaydi (hisobni to'ldirish, Click/Payme, aniq bir o'yin bo'limi...).\n📂 Ichki menyu — bosilganda ichida yana tugmalar chiqadi (masalan «💳 To'lov» → Click, Payme, Karta). Ichiga matnli, havolali, funksiyali va yana ichki menyu qo'shish mumkin.\n\nTugmalar foydalanuvchi menyusiga /start bosganda yoki «Xabar yuborish» dan keyin paydo bo'ladi.",
+    "🔘 <b>Menyu tugmalari</b>\n📝 Matnli — bosilganda botdan xabar chiqadi (qoidalar, narxlar, aloqa...).\n🔗 Havolali — bosilganda havola tugmasi chiqadi (kanal, sayt...).\n\nTugmalar foydalanuvchi menyusiga qo'shiladi. Foydalanuvchilarda yangi tugmalar /start bosganda yoki «Xabar yuborish» dan keyin paydo bo'ladi.",
     kb
   );
 }
@@ -1086,61 +799,33 @@ async function btnScreen(ctx) {
 async function btnMenu(ctx, id) {
   const b = findBtn(id);
   if (!b) return btnScreen(ctx);
-  const kb = new InlineKeyboard().text("✏️ Nomi", `a:btl:${b.id}`);
-  if (b.type === "menu") kb.text("✏️ Tavsif", `a:btc:${b.id}`);
-  else if (b.type !== "func") kb.text(b.type === "link" ? "✏️ Havola" : "✏️ Matn", `a:btc:${b.id}`);
-  kb.row();
-  if (b.type === "menu") {
-    childBtns(b.id).forEach((c) => kb.text(`${BTN_ICON[c.type] || "📝"} ${c.label}`, `a:btd:${c.id}`).row());
-    addButtons(kb, b.id);
-  }
-  kb.text("🗑 O'chirish", `a:btx:${b.id}`).row().text("⬅️ Orqaga", btnBack(b.parent));
-  const content = String(b.content || "");
-  const short = content.length > 300 ? content.slice(0, 300) + "…" : content;
-  let body;
-  if (b.type === "func") body = esc(funcName(b.content));
-  else if (b.type === "menu") body = `Ichidagi tugmalar: ${childBtns(b.id).length} ta` + (short ? `\nTavsif: ${esc(short)}` : "");
-  else body = esc(short);
-  const typeName = { link: "🔗 havolali", func: "⚙️ funksiyali", menu: "📂 ichki menyu", text: "📝 matnli" }[b.type] || "📝 matnli";
-  await show(ctx, `🔘 <b>${esc(b.label)}</b>\nTuri: ${typeName}\n\n${body}`, kb);
+  const kb = new InlineKeyboard()
+    .text("✏️ Nomi", `a:btl:${b.id}`)
+    .text(b.type === "link" ? "✏️ Havola" : "✏️ Matn", `a:btc:${b.id}`)
+    .row()
+    .text("🗑 O'chirish", `a:btx:${b.id}`)
+    .row()
+    .text("⬅️ Orqaga", "a:btns");
+  const content = b.content.length > 300 ? b.content.slice(0, 300) + "…" : b.content;
+  await show(
+    ctx,
+    `🔘 <b>${esc(b.label)}</b>\nTuri: ${b.type === "link" ? "🔗 havolali" : "📝 matnli"}\n\n${esc(content)}`,
+    kb
+  );
 }
 
 adm.callbackQuery("a:btns", async (ctx) => { await ctx.answerCallbackQuery(); await btnScreen(ctx); });
-adm.callbackQuery(/^a:btnew:(text|link|func|menu):(\d+)$/, async (ctx) => {
-  const parent = Number(ctx.match[2]);
-  if (parent && !findBtn(parent)) return ctx.answerCallbackQuery({ text: "Menyu topilmadi", show_alert: true });
-  const limit = parent ? MAX_SUB : MAX_BUTTONS;
-  if (childBtns(parent).length >= limit) {
-    return ctx.answerCallbackQuery({ text: `Bu yerga eng ko'pi bilan ${limit} ta tugma qo'shish mumkin`, show_alert: true });
+adm.callbackQuery(/^a:btnew:(text|link)$/, async (ctx) => {
+  if ((data().settings.buttons || []).length >= MAX_BUTTONS) {
+    return ctx.answerCallbackQuery({ text: `Eng ko'pi bilan ${MAX_BUTTONS} ta tugma qo'shish mumkin`, show_alert: true });
   }
   await ask(
     ctx,
     "adm:btlabel",
-    { type: ctx.match[1], parent },
+    { type: ctx.match[1] },
     "🔘 Tugma nomini yuboring (30 belgigacha, emoji bilan chiroyli ko'rinadi), masalan: <code>📜 Qoidalar</code>"
   );
 });
-// Funksiya tanlash (tugma nomi session.tmp da turibdi)
-adm.callbackQuery(/^a:bf:(\w+)$/, async (ctx) => {
-  const s = ctx.session;
-  const fn = ctx.match[1];
-  if (s.step !== "adm:btfunc" || !s.tmp.label || !FUNCS[fn]) return ctx.answerCallbackQuery({ text: "Sessiya eskirdi", show_alert: true });
-  await finishFuncBtn(ctx, fn);
-});
-adm.callbackQuery(/^a:bfg:(\d+)$/, async (ctx) => {
-  const s = ctx.session;
-  if (s.step !== "adm:btfunc" || !s.tmp.label || !findGame(ctx.match[1])) return ctx.answerCallbackQuery({ text: "Sessiya eskirdi", show_alert: true });
-  await finishFuncBtn(ctx, "game:" + ctx.match[1]);
-});
-async function finishFuncBtn(ctx, fn) {
-  const { label, parent } = ctx.session.tmp;
-  const id = nextId("btn");
-  data().settings.buttons.push({ id, label, type: "func", content: fn, parent: parent || 0 });
-  save();
-  reset(ctx);
-  await ctx.answerCallbackQuery({ text: "✅ Qo'shildi" });
-  await btnMenu(ctx, id);
-}
 adm.callbackQuery(/^a:btd:(\d+)$/, async (ctx) => { await ctx.answerCallbackQuery(); await btnMenu(ctx, ctx.match[1]); });
 adm.callbackQuery(/^a:btl:(\d+)$/, (ctx) => ask(ctx, "adm:btelabel", { id: ctx.match[1] }, "✏️ Tugmaning yangi nomini yuboring:"));
 adm.callbackQuery(/^a:btc:(\d+)$/, async (ctx) => {
@@ -1150,49 +835,147 @@ adm.callbackQuery(/^a:btc:(\d+)$/, async (ctx) => {
     ctx,
     "adm:btecontent",
     { id: ctx.match[1] },
-    b.type === "link"
-      ? "🔗 Yangi havolani yuboring (https://... yoki @kanal):"
-      : b.type === "menu"
-      ? "✏️ Menyu ochilganda ko'rinadigan tavsifni yuboring (500 belgigacha). Tavsifni olib tashlash uchun <code>-</code> yuboring:"
-      : "📝 Tugma bosilganda chiqadigan yangi matnni yuboring:"
+    b.type === "link" ? "🔗 Yangi havolani yuboring (https://... yoki @kanal):" : "📝 Tugma bosilganda chiqadigan yangi matnni yuboring:"
   );
 });
 adm.callbackQuery(/^a:btx:(\d+)$/, async (ctx) => {
-  const b = findBtn(ctx.match[1]);
-  const ids = b ? descendantIds(b.id) : [];
-  data().settings.buttons = allBtns().filter((x) => !ids.includes(x.id));
+  data().settings.buttons = (data().settings.buttons || []).filter((b) => b.id !== Number(ctx.match[1]));
   save();
   await ctx.answerCallbackQuery({ text: "O'chirildi" });
-  if (b && b.parent && findBtn(b.parent)) await btnMenu(ctx, b.parent);
-  else await btnScreen(ctx);
+  await btnScreen(ctx);
 });
 
-// ---------- Moliya hisoboti ----------
-const repKb = () => {
-  const on = data().settings.dailyReport !== false;
-  return new InlineKeyboard()
-    .text("📅 Kunlar bo'yicha", "a:repd")
-    .text("📆 Oylar bo'yicha", "a:repm")
-    .row()
-    .text(on ? "🔔 Kunlik hisobot (23:55): yoqilgan" : "🔕 Kunlik hisobot: o'chiq", "a:rept")
-    .row()
-    .text("⬅️ Orqaga", "a:home");
+// ---------- Valyutalar (to'ldirish uchun) ----------
+const CF = {
+  rate: "📈 Kurs",
+  address: "👛 Hamyon manzili",
+  memo: "🏷 Memo",
+  presets: "🔢 Tez miqdorlar",
+  name: "✏️ Nomi",
+  markup: "📊 Sotish ustamasi",
 };
-adm.callbackQuery("a:rep", async (ctx) => { await ctx.answerCallbackQuery(); await show(ctx, report.overview(), repKb()); });
-adm.callbackQuery("a:repd", async (ctx) => {
-  await ctx.answerCallbackQuery();
-  await show(ctx, report.daily(), new InlineKeyboard().text("⬅️ Hisobot", "a:rep"));
+
+async function curList(ctx) {
+  const all = cur.list();
+  const kb = new InlineKeyboard();
+  const lines = all.map((c) => {
+    const ok = cur.ready(c);
+    kb.text(`${ok ? "✅" : "🚫"} ${c.emoji} ${c.name}`, `a:cu:${c.code}`).row();
+    const rate = c.rate > 0 ? `1 = ${fmt(c.rate)}` : "kurs yo'q";
+    return `${ok ? "✅" : "🚫"} ${c.emoji} <b>${esc(c.name)}</b>: ${rate} • ${cur.isStale(c) ? "⚠️ " : ""}${cur.ageText(c.rateAt)}`;
+  });
+  if (all.length) kb.text("🔄 Kurslarni ketma-ket yangilash", "a:cura").row();
+  kb.text("➕ Yangi valyuta", "a:cun").row().text("⬅️ Orqaga", "a:home");
+  await show(
+    ctx,
+    "💱 <b>Valyutalar</b>\nMijoz shu valyutalarda hisobini to'ldiradi. Kurs — 1 birlik necha so'm. Kursni o'zingiz yangilab turasiz: ⚠️ belgisi 24 soatdan beri yangilanmaganini bildiradi.\n\n" + (lines.join("\n") || "—"),
+    kb
+  );
+}
+
+async function curMenu(ctx, code) {
+  const c = cur.find(code);
+  if (!c) return curList(ctx);
+  const need = [];
+  if (!(c.rate > 0)) need.push("kurs");
+  if (!c.address) need.push("hamyon manzili");
+  const text =
+    `${c.emoji} <b>${esc(c.name)}</b> (<code>${esc(c.code)}</code>)\n` +
+    `Holat: ${cur.ready(c) ? "✅ mijozlarga ko'rinadi" : "🚫 ko'rinmaydi" + (need.length ? " — kiriting: " + need.join(", ") : "")}\n` +
+    `Tarmoq: ${esc(NETWORKS[c.network] || c.network)}\n` +
+    `📈 Kurs: ${c.rate > 0 ? "1 = <b>" + fmt(c.rate) + "</b>" : "—"} (${cur.ageText(c.rateAt)})\n` +
+    `📊 Sotish: ${c.rate > 0 ? "1 = <b>" + fmt(cur.priceOf({ kind: "wallet", curCode: c.code }, { coins: 1 })) + "</b> (ustama " + (c.sellMarkup || 0) + "%)" : "—"}\n` +
+    `👛 Hamyon: ${c.address ? "<code>" + esc(c.address) + "</code>" : "—"}\n` +
+    `🏷 Memo: ${c.memo ? "<code>" + esc(c.memo) + "</code>" : "—"}\n` +
+    `🔢 Tez miqdorlar: ${(c.presets || []).map(cur.fmtAmt).join(", ") || "—"}`;
+  const kb = new InlineKeyboard()
+    .text("📈 Kursni yangilash", `a:cf:${c.code}:rate`)
+    .row()
+    .text(`📊 Sotish ustamasi: ${c.sellMarkup || 0}%`, `a:cf:${c.code}:markup`)
+    .row()
+    .text("👛 Hamyon", `a:cf:${c.code}:address`)
+    .text("🏷 Memo", `a:cf:${c.code}:memo`)
+    .row()
+    .text("🔢 Tez miqdorlar", `a:cf:${c.code}:presets`)
+    .text("✏️ Nomi", `a:cf:${c.code}:name`)
+    .row()
+    .text(`🔗 Tarmoq: ${NETWORKS[c.network] || c.network}`, `a:cw:${c.code}`)
+    .row()
+    .text(c.active ? "🚫 O'chirib qo'yish" : "✅ Yoqish", `a:ct:${c.code}`)
+    .row()
+    .text("🗑 O'chirish", `a:cz:${c.code}`)
+    .row()
+    .text("⬅️ Orqaga", "a:cur");
+  await show(ctx, text, kb);
+}
+
+adm.callbackQuery("a:cur", async (ctx) => { await ctx.answerCallbackQuery(); await curList(ctx); });
+adm.callbackQuery(/^a:cu:([A-Z0-9]+)$/, async (ctx) => { await ctx.answerCallbackQuery(); await curMenu(ctx, ctx.match[1]); });
+
+adm.callbackQuery(/^a:cf:([A-Z0-9]+):(rate|address|memo|presets|name|markup)$/, async (ctx) => {
+  const [, code, field] = ctx.match;
+  const c = cur.find(code);
+  if (!c) return ctx.answerCallbackQuery();
+  const help = {
+    rate: `1 ${esc(c.code)} necha so'm? Faqat raqam, masalan <code>12650</code>.${c.rate > 0 ? "\nJoriy: " + fmt(c.rate) : ""}`,
+    address: `Sizning <b>${esc(NETWORKS[c.network] || c.network)}</b> hamyoningiz manzili (mijoz shunga yuboradi). O'chirish: <code>-</code>`,
+    memo: "Memo/izoh (birjaga qabul qilinsa kerak). Kerak bo'lmasa <code>-</code>",
+    presets: "Tez tugmalar miqdorlari, vergul bilan, masalan: <code>1, 5, 10</code> (6 tagacha). Hammasini o'chirish: <code>-</code>",
+    name: "Yangi nom",
+    markup: `Kripto <b>sotganingizda</b> kursga qo'shiladigan foyda, foizda (masalan <code>3</code>). Narx = miqdor × kurs × (1 + ustama). Ustamasiz: <code>0</code>.${c.sellMarkup ? "\nJoriy: " + c.sellMarkup + "%" : ""}`,
+  };
+  await ask(ctx, "adm:cf", { code, field }, `${CF[field]} — ${esc(c.name)}\n\n${help[field]}`);
 });
-adm.callbackQuery("a:repm", async (ctx) => {
+
+adm.callbackQuery(/^a:cw:([A-Z0-9]+)$/, async (ctx) => {
+  const c = cur.find(ctx.match[1]);
+  if (c) {
+    const keys = Object.keys(NETWORKS);
+    c.network = keys[(keys.indexOf(c.network) + 1) % keys.length];
+    // Yangi tarmoqqa mos kelmagan manzil saqlanib qolmasin
+    if (c.address && !validWallet(c.address, c.network)) { c.address = ""; c.active = false; }
+    save();
+  }
   await ctx.answerCallbackQuery();
-  await show(ctx, report.monthly(), new InlineKeyboard().text("⬅️ Hisobot", "a:rep"));
+  await curMenu(ctx, ctx.match[1]);
 });
-adm.callbackQuery("a:rept", async (ctx) => {
-  const st = data().settings;
-  st.dailyReport = st.dailyReport === false;
+
+adm.callbackQuery(/^a:ct:([A-Z0-9]+)$/, async (ctx) => {
+  const c = cur.find(ctx.match[1]);
+  if (c && !c.active && !(c.rate > 0 && c.address)) {
+    return ctx.answerCallbackQuery({ text: "Avval kurs va hamyon manzilini kiriting", show_alert: true });
+  }
+  if (c) { c.active = !c.active; save(); }
+  await ctx.answerCallbackQuery();
+  await curMenu(ctx, ctx.match[1]);
+});
+
+adm.callbackQuery(/^a:cz:([A-Z0-9]+)$/, async (ctx) => {
+  await ctx.answerCallbackQuery();
+  const c = cur.find(ctx.match[1]);
+  if (!c) return curList(ctx);
+  const kb = new InlineKeyboard().text("🗑 Ha, o'chirish", `a:czy:${c.code}`).text("⬅️ Yo'q", `a:cu:${c.code}`);
+  await show(ctx, `❓ <b>${esc(c.name)}</b> valyutasi o'chirilsinmi?`, kb);
+});
+adm.callbackQuery(/^a:czy:([A-Z0-9]+)$/, async (ctx) => {
+  data().settings.currencies = cur.list().filter((c) => c.code !== ctx.match[1]);
   save();
-  await ctx.answerCallbackQuery({ text: st.dailyReport ? "Yoqildi" : "O'chirildi" });
-  await show(ctx, report.overview(), repKb());
+  await ctx.answerCallbackQuery({ text: "O'chirildi" });
+  await curList(ctx);
+});
+
+adm.callbackQuery("a:cun", (ctx) =>
+  ask(ctx, "adm:cncode", {}, "➕ Valyuta qisqa kodini yuboring (lotin harf/raqam, 2–10 belgi), masalan: <code>BTC</code>")
+);
+
+// Barcha kurslarni birin-ketin yangilash
+const rateQuestion = (c, i, n) =>
+  `📈 (${i}/${n}) ${c.emoji} <b>${esc(c.name)}</b>\nJoriy kurs: ${c.rate > 0 ? "1 = " + fmt(c.rate) : "yo'q"} (${cur.ageText(c.rateAt)})\n\n1 ${esc(c.code)} necha so'm? O'tkazib yuborish: <code>-</code>`;
+
+adm.callbackQuery("a:cura", async (ctx) => {
+  const queue = cur.list().map((c) => c.code);
+  if (!queue.length) return ctx.answerCallbackQuery({ text: "Valyuta yo'q", show_alert: true });
+  await ask(ctx, "adm:crate", { queue, i: 0 }, rateQuestion(cur.find(queue[0]), 1, queue.length));
 });
 
 // ---------- Statistika ----------
@@ -1222,9 +1005,142 @@ async function adminText(ctx) {
   const tmp = s.tmp;
 
   switch (s.step) {
+    case "adm:pcoins": {
+      const n = cur.parseAmount(t);
+      if (!Number.isFinite(n)) { await ctx.reply("❗️ Miqdorni raqam bilan yozing (masalan 1 yoki 0.5):"); return true; }
+      data().packages.push({ id: nextId("pkg"), gameId: tmp.gameId, name: tmp.name, price: 0, active: true, sku: "", coins: n });
+      save();
+      const price = cur.priceOf(findGame(tmp.gameId), { coins: n });
+      const gid = tmp.gameId, name = tmp.name;
+      s.step = "adm:pname";
+      s.tmp = { gameId: gid };
+      await ctx.reply(
+        `✅ Qo'shildi: <b>${esc(name)}</b> — hozirgi narx ${price > 0 ? fmt(price) : "kurs kiritilmagan"}\n\nKeyingi paket nomini yuboring yoki tugatish uchun tugmani bosing:`,
+        { parse_mode: "HTML", reply_markup: new InlineKeyboard().text("✅ Tugatish", `a:pl:${gid}`) }
+      );
+      return true;
+    }
+    case "adm:pcoinedit": {
+      const p = findPkg(tmp.id);
+      if (t === "-") { if (p) delete p.coins; }
+      else {
+        const n = cur.parseAmount(t);
+        if (!Number.isFinite(n)) { await ctx.reply("❗️ Miqdorni raqam bilan yozing yoki <code>-</code>:", { parse_mode: "HTML" }); return true; }
+        if (p) p.coins = n;
+      }
+      save();
+      reset(ctx);
+      await pkgMenu(ctx, tmp.id);
+      return true;
+    }
+    case "adm:cf": {
+      const c = cur.find(tmp.code);
+      if (!c) { reset(ctx); return true; }
+      if (tmp.field === "rate") {
+        const r = cur.parseRate(t);
+        if (!Number.isFinite(r)) { await ctx.reply("❗️ Kursni raqam bilan yozing (masalan 12650). Qayta yuboring:"); return true; }
+        c.rate = r;
+        c.rateAt = Date.now();
+      } else if (tmp.field === "address") {
+        if (t === "-") { c.address = ""; c.active = false; }
+        else if (!validWallet(t, c.network)) {
+          await ctx.reply(`❗️ Bu ${NETWORKS[c.network] || c.network} manzili emas. Nusxalab qayta yuboring (yoki panelda tarmoqni almashtiring):`);
+          return true;
+        } else c.address = t;
+      } else if (tmp.field === "memo") {
+        c.memo = t === "-" ? "" : t.slice(0, 120);
+      } else if (tmp.field === "presets") {
+        const nums = t === "-" ? [] : t.split(/[\s,;]+/).map(cur.parseAmount);
+        if (nums.some((n) => !Number.isFinite(n)) || nums.length > 6) {
+          await ctx.reply("❗️ Raqamlarni vergul bilan yozing, 6 tagacha (masalan: 1, 5, 10). Qayta yuboring:");
+          return true;
+        }
+        c.presets = [...new Set(nums)].sort((a, b) => a - b);
+      } else if (tmp.field === "markup") {
+        const pc = cur.parsePct(t);
+        if (!Number.isFinite(pc)) { await ctx.reply("❗️ 0 dan 100 gacha raqam yozing (masalan 3 yoki 2.5):"); return true; }
+        c.sellMarkup = pc;
+      } else if (tmp.field === "name") {
+        c.name = t.slice(0, 30);
+      }
+      if (!(c.rate > 0 && c.address)) c.active = false; // to'liq bo'lmagan valyuta ko'rinmasin
+      save();
+      reset(ctx);
+      await ctx.reply("✅ Saqlandi.");
+      await curMenu(ctx, c.code);
+      return true;
+    }
+    case "adm:cncode": {
+      const code = t.toUpperCase().replace(/\s+/g, "");
+      if (!/^[A-Z0-9]{2,10}$/.test(code)) { await ctx.reply("❗️ Lotin harf/raqam, 2–10 belgi. Qayta yuboring:"); return true; }
+      if (cur.find(code)) { await ctx.reply("❗️ Bunday valyuta allaqachon bor. Boshqa kod yozing:"); return true; }
+      tmp.code = code;
+      s.step = "adm:cnname";
+      await ctx.reply(`✏️ <b>${esc(code)}</b> nomini yuboring (masalan: Bitcoin):`, { parse_mode: "HTML" });
+      return true;
+    }
+    case "adm:cnname": {
+      data().settings.currencies.push({
+        code: tmp.code, name: t.slice(0, 30), emoji: "💱", network: "other",
+        address: "", memo: "", rate: 0, rateAt: 0, presets: [1, 5, 10], active: false, sellMarkup: 0,
+      });
+      save();
+      reset(ctx);
+      await ctx.reply("✅ Qo'shildi. Endi tarmoq, kurs va hamyon manzilini kiriting, so'ng yoqing.");
+      await curMenu(ctx, tmp.code);
+      return true;
+    }
+    case "adm:crate": {
+      const c = cur.find(tmp.queue[tmp.i]);
+      if (c && t !== "-") {
+        const r = cur.parseRate(t);
+        if (!Number.isFinite(r)) { await ctx.reply("❗️ Raqam yozing (masalan 12650) yoki o'tkazish uchun <code>-</code>:", { parse_mode: "HTML" }); return true; }
+        c.rate = r;
+        c.rateAt = Date.now();
+        save();
+        await ctx.reply(`✅ ${c.code}: 1 = ${fmt(r)}`);
+      }
+      tmp.i += 1;
+      if (tmp.i >= tmp.queue.length) {
+        reset(ctx);
+        await ctx.reply("✅ Kurslar yangilandi.");
+        await curList(ctx);
+        return true;
+      }
+      const next = cur.find(tmp.queue[tmp.i]);
+      await ctx.reply(rateQuestion(next || { code: tmp.queue[tmp.i], name: tmp.queue[tmp.i], emoji: "💱", rate: 0 }, tmp.i + 1, tmp.queue.length), {
+        parse_mode: "HTML",
+        reply_markup: new InlineKeyboard().text("❌ Bekor qilish", "a:home"),
+      });
+      return true;
+    }
+    case "adm:onote": {
+      const o = data().orders.find((x) => x.id === tmp.id);
+      reset(ctx);
+      if (!o || o.status !== "pending") { await ctx.reply("Bu buyurtma allaqachon yopilgan."); return true; }
+      if (["id", "account"].includes(kindOf(o))) {
+        o.nickname = t.slice(0, 40);
+        o.nickVerified = true; // admin tekshirib yozdi
+      } else {
+        o.note = t.slice(0, 120);
+      }
+      save();
+      await safeSend(ctx.api, ctx.from.id, adminOrderText(o), orderKb(o.id));
+      return true;
+    }
+    case "adm:giftprice": {
+      const price = parseNum(t);
+      if (!Number.isFinite(price) || price <= 0) { await ctx.reply("❗️ Musbat raqam yuboring:"); return true; }
+      data().packages.push({ id: nextId("pkg"), gameId: tmp.gameId, name: tmp.name, price, active: true, sku: "", giftId: tmp.giftId });
+      save();
+      reset(ctx);
+      await ctx.reply("✅ Gift sotuvga qo'shildi.");
+      await gameMenu(ctx, tmp.gameId);
+      return true;
+    }
     case "adm:gname": {
       const id = nextId("game");
-      data().games.push({ id, name: t.slice(0, 40), emoji: "🎮", needsServer: false, active: true, providerCode: "", kind: "game" });
+      data().games.push({ id, name: t.slice(0, 40), emoji: "🎮", needsServer: false, active: true, providerCode: "" });
       save();
       reset(ctx);
       await ctx.reply("✅ O'yin qo'shildi.");
@@ -1247,6 +1163,12 @@ async function adminText(ctx) {
     }
     case "adm:pname": {
       tmp.name = t.slice(0, 40);
+      const lg = findGame(tmp.gameId);
+      if (lg && kindOf(lg) === "wallet" && lg.curCode) {
+        s.step = "adm:pcoins";
+        await ctx.reply(`🪙 <b>${esc(tmp.name)}</b> paketida necha ${esc(lg.curCode)} bor? (narx kursdan hisoblanadi)`, { parse_mode: "HTML" });
+        return true;
+      }
       s.step = "adm:pprice";
       await ctx.reply(`💵 <b>${esc(tmp.name)}</b> narxini yuboring (so'mda, faqat raqam):`, { parse_mode: "HTML" });
       return true;
@@ -1285,58 +1207,6 @@ async function adminText(ctx) {
       if (p) { p.price = price; save(); }
       reset(ctx);
       await pkgMenu(ctx, tmp.id);
-      return true;
-    }
-    case "adm:pcost": {
-      const n = parseNum(t);
-      if (!Number.isFinite(n) || n < 0) { await ctx.reply("❗️ 0 yoki musbat raqam yuboring:"); return true; }
-      const p = findPkg(tmp.id);
-      if (p) { p.cost = n; save(); }
-      reset(ctx);
-      await pkgMenu(ctx, tmp.id);
-      return true;
-    }
-    case "adm:pbulk": {
-      const g = findGame(tmp.gameId);
-      if (!g) { reset(ctx); return true; }
-      const ok = [], bad = [];
-      for (const line of t.split(/\r?\n/).map((x) => x.trim()).filter(Boolean)) {
-        const tail = "([\\d][\\d\\s.,_]*)\\s*(?:so'?m|sum|uzs)?$";
-        const m = new RegExp("^(.*\\S)\\s*[\\-–—:|=]\\s*" + tail, "i").exec(line) || new RegExp("^(.*?\\S)\\s+" + tail, "i").exec(line);
-        const price = m ? parseInt(m[2].replace(/[\s.,_]/g, ""), 10) : NaN;
-        const name = m ? m[1].trim() : "";
-        if (!name || !Number.isFinite(price) || price < 100 || price > 100000000) bad.push(line);
-        else ok.push({ name: name.slice(0, 40), price });
-      }
-      if (!ok.length) {
-        await ctx.reply("❗️ Hech narsa tanilmadi. Har qatorda nomi va narxi bo'lsin, masalan: <code>60 UC - 12000</code>. Qayta yuboring:", { parse_mode: "HTML" });
-        return true;
-      }
-      ok.forEach((x) => data().packages.push({ id: nextId("pkg"), gameId: g.id, name: x.name, price: x.price, active: true, sku: "" }));
-      save();
-      reset(ctx);
-      await ctx.reply(`✅ ${ok.length} ta paket qo'shildi.` + (bad.length ? `\n\n⚠️ Tanilmadi (${bad.length} ta):\n` + bad.map((x) => esc(x)).join("\n") : ""), { parse_mode: "HTML" });
-      await packagesList(ctx, g.id);
-      return true;
-    }
-    case "adm:stock": {
-      const p = findPkg(tmp.id);
-      const codes = t.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
-      if (!p || !codes.length) { await ctx.reply("❗️ Hech bo'lmasa bitta kod yuboring:"); return true; }
-      p.stock = [...(p.stock || []), ...codes];
-      save();
-      reset(ctx);
-      await ctx.reply(`✅ ${codes.length} ta kod qo'shildi. Ombor: ${p.stock.length} ta.`);
-      await pkgMenu(ctx, tmp.id);
-      return true;
-    }
-    case "adm:apiuser": {
-      const u = data().users[Number(t)];
-      if (!u) { await ctx.reply("❗️ Bunday foydalanuvchi topilmadi (u botga /start bosgan bo'lishi kerak). Qayta yuboring:"); return true; }
-      reset(ctx);
-      await giveKey(ctx, u);
-      await ctx.reply(`✅ ${u.name || u.id} ga API kalit yuborildi.`);
-      await apiScreen(ctx);
       return true;
     }
     case "adm:psku": {
@@ -1519,129 +1389,6 @@ async function adminText(ctx) {
       await provScreen(ctx, group);
       return true;
     }
-    case "adm:cardmin": {
-      if (!isMainAdmin(ctx.from.id)) { reset(ctx); return true; }
-      const n = parseNum(t);
-      if (!Number.isFinite(n) || n < 1 || n > 60) { await ctx.reply("❗️ 1 dan 60 gacha raqam yuboring:"); return true; }
-      payments.pset("card", "timeoutMin", n);
-      reset(ctx);
-      await ctx.reply("✅ Saqlandi.");
-      await cardAutoScreen(ctx);
-      return true;
-    }
-    case "adm:payf": {
-      if (!isMainAdmin(ctx.from.id)) { reset(ctx); return true; }
-      const v = t.replace(/\s+/g, "");
-      try { await ctx.api.deleteMessage(ctx.chat.id, ctx.message.message_id); } catch (e) { /* ruxsat yo'q bo'lishi mumkin */ }
-      if (!v || v.length > 200) {
-        await ctx.reply("❗️ Qiymat bo'sh bo'lmasligi va juda uzun bo'lmasligi kerak. Qayta yuboring:");
-        return true;
-      }
-      payments.pset(tmp.sys, tmp.key, v);
-      reset(ctx);
-      await ctx.reply("✅ Saqlandi.");
-      await paySysMenu(ctx, tmp.sys);
-      return true;
-    }
-    case "adm:lxm": {
-      if (!isMainAdmin(ctx.from.id)) { reset(ctx); return true; }
-      const raw = t.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
-      // Birinchi qatordan kurs va ustamani olamiz; shu qatorda qolgan so'zlar o'yin nomi bo'ladi ("12800 10 pubg mobile" ham bo'ladi)
-      const first = (raw[0] || "").replace(",", ".").split(/\s+/).filter(Boolean);
-      const nums = [];
-      const restWords = [];
-      for (const w of first) {
-        if (nums.length < 2 && /^\d+(\.\d+)?$/.test(w)) nums.push(Number(w));
-        else restWords.push(w);
-      }
-      const [rt, mk] = nums;
-      if (!Number.isFinite(rt) || rt < 1000 || rt > 100000 || !Number.isFinite(mk) || mk < 0 || mk > 500) {
-        await ctx.reply("❗️ Birinchi qatorda kurs va ustama bo'lsin, masalan <code>12800 10</code>. Qayta yuboring:", { parse_mode: "HTML" });
-        return true;
-      }
-      const lines = [raw[0], ...(restWords.length ? [restWords.join(" ")] : []), ...raw.slice(1)];
-      if (lines.length < 2) {
-        await ctx.reply("❗️ Kurs va ustama qabul qilindi, endi o'yin nomini ham yozing. Hammasini birga yuboring, masalan:\n<code>12800 10\nfree fire cis\npubg mobile auto</code>", { parse_mode: "HTML" });
-        return true;
-      }
-      reset(ctx);
-      await ctx.reply("⏳ Katalogdan olinmoqda, bir oz kuting...");
-      try {
-        const cat = await provider.catalog();
-        const out = [];
-        for (const line of lines.slice(1, 11)) {
-          const p = provider.pickGame(cat.items, line);
-          if (p.item) {
-            const r = await provider.offers(p.item.key);
-            if (!r.offers.length) { out.push(`⚠️ ${esc(line)}: paketlar topilmadi`); continue; }
-            const res = provider.importOffers(p.item.key, p.item.name, r.offers, rt, mk);
-            out.push(`✅ ${esc(res.game.name)}: ${res.added} ta qo'shildi` + (res.skipped ? `, ${res.skipped} ta avval bor` : "") + (res.noPrice ? `, ${res.noPrice} tasida narx yo'q` : "") + (res.more ? `, yana ${res.more} ta qoldi (qayta import qiling)` : ""));
-          } else if (p.ambiguous) {
-            out.push(`❓ ${esc(line)}: bir nechta topildi (${p.ambiguous.map(esc).join("; ")}) — aniqroq yozing`);
-          } else {
-            out.push(`❌ ${esc(line)}: topilmadi`);
-          }
-        }
-        await ctx.reply(out.join("\n") + `\n\n⚠️ Server ID kerak o'yinlarda (Mobile Legends) Panel → O'yinlar → o'yin → «Server ID» ni yoqing. Narxlarni «Paketlar» bo'limida tekshiring.`, { parse_mode: "HTML" });
-      } catch (e) {
-        await ctx.reply("❌ Xato: " + esc(e.message), { parse_mode: "HTML" });
-      }
-      return true;
-    }
-    case "adm:lxi": {
-      if (!isMainAdmin(ctx.from.id)) { reset(ctx); return true; }
-      const [rt, mk] = t.replace(",", ".").split(/\s+/).map(Number);
-      if (!Number.isFinite(rt) || rt < 1000 || rt > 100000 || !Number.isFinite(mk) || mk < 0 || mk > 500) {
-        await ctx.reply("❗️ Format: kurs ustama%, masalan <code>12800 10</code>. Qayta yuboring:", { parse_mode: "HTML" });
-        return true;
-      }
-      reset(ctx);
-      try {
-        const r = await provider.offers(tmp.key);
-        if (!r.offers.length) { await ctx.reply("Paketlar topilmadi."); return true; }
-        const res = provider.importOffers(tmp.key, tmp.name, r.offers, rt, mk);
-        await ctx.reply(
-          `✅ <b>${esc(res.game.name)}</b>${res.createdGame ? " (yangi o'yin yaratildi)" : ""}\nQo'shildi: ${res.added} ta paket` +
-            (res.skipped ? `\nAvval bor edi: ${res.skipped} ta` : "") +
-            (res.noPrice ? `\nNarxi noma'lum, o'tkazib yuborildi: ${res.noPrice} ta` : "") +
-            (res.more ? `\nBir martada 60 tagacha qo'shiladi, yana ${res.more} ta qoldi: importni qayta bosing` : "") +
-            `\n\n⚠️ Mobile Legends kabi o'yinlarda Server ID kerak bo'lsa: Panel → O'yinlar → o'yin → «Server ID» ni yoqing. Narxlarni «Paketlar» bo'limida ko'rib chiqing.`,
-          { parse_mode: "HTML" }
-        );
-      } catch (e) {
-        await ctx.reply("❌ Xato: " + esc(e.message), { parse_mode: "HTML" });
-      }
-      return true;
-    }
-    case "adm:lxs": {
-      if (!isMainAdmin(ctx.from.id)) { reset(ctx); return true; }
-      reset(ctx);
-      await ctx.reply("⏳ Katalog olinmoqda...");
-      try {
-        const r = await provider.catalog();
-        const q = t.toLowerCase();
-        // Hamma so'z nomda yoki kodda bo'lishi kerak (qavs va belgilar e'tiborga olinmaydi): "free fire cis" -> Free Fire (CIS)
-        const words = q.replace(/[^\p{L}\p{N}*]+/gu, " ").split(" ").filter(Boolean);
-        const all = q === "*" ? r.items : r.items.filter((x) => {
-          const hay = (x.name + " " + x.key).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ");
-          return words.every((w) => hay.includes(w));
-        });
-        const found = all.slice(0, 40);
-        if (!r.items.length) {
-          await ctx.reply(`Katalog taniy olinmadi (HTTP ${r.status}). Xom javob:\n<pre>${esc(r.raw.slice(0, 1500))}</pre>`, { parse_mode: "HTML" });
-        } else if (!found.length) {
-          await ctx.reply("Hech narsa topilmadi. 📋 tugmasi orqali boshqa so'z bilan urinib ko'ring.");
-        } else {
-          lxCache.set(ctx.from.id, found);
-          const kb = new InlineKeyboard();
-          found.forEach((g, i) => kb.text((g.name || g.key).slice(0, 40), `a:plv:${i}`).row());
-          await ctx.reply(`Topildi: ${all.length} ta${all.length > found.length ? ` (birinchi ${found.length} tasi — aniqroq so'z yozing)` : ""}. Paketlarini ko'rish uchun tanlang:`, { reply_markup: kb });
-        }
-      } catch (e) {
-        await ctx.reply("❌ Xato: " + esc(e.message) + "\nAPI kalit va ruxsatlarni (read) tekshiring.", { parse_mode: "HTML" });
-      }
-      return true;
-    }
     case "adm:ptest": {
       if (!isMainAdmin(ctx.from.id)) { reset(ctx); return true; }
       const [code, pid, sid] = t.split(/\s+/);
@@ -1650,10 +1397,6 @@ async function adminText(ctx) {
         return true;
       }
       reset(ctx);
-      if (!provider.cfg().checkPath) {
-        await ctx.reply("ℹ️ Bu provayderda (Ludovex) ID tekshirish so'rovi yo'q, shuning uchun sinab bo'lmaydi. Bu xato emas: ulanish ishlayapti (katalog va import ishladi). Bot ID ni «tekshirilmagan» deb o'tkazadi. Mintaqani eng kichik paketni sotib olib sinang.");
-        return true;
-      }
       await ctx.reply("⏳ So'rov yuborilmoqda...");
       try {
         const r = await provider.testCheck(code, pid, sid || "");
@@ -1670,40 +1413,19 @@ async function adminText(ctx) {
     case "adm:btlabel":
     case "adm:btelabel": {
       const label = t.trim();
-      const editing = s.step === "adm:btelabel";
-      const cur = editing ? findBtn(tmp.id) : null;
-      const parent = editing ? (cur ? cur.parent || 0 : 0) : tmp.parent || 0;
-      // Nom o'sha menyu ichida takrorlanmasligi kerak; asosiy menyuda — asosiy tugmalar nomi bilan ham
-      const taken = childBtns(parent).some((b) => b.label === label && String(b.id) !== String(tmp.id));
-      if (!label || label.length > 30 || (!parent && Object.values(MENU).includes(label)) || taken) {
-        await ctx.reply("❗️ Nom 1–30 belgi bo'lishi, shu menyudagi boshqa tugma (yoki asosiy menyu tugmasi) nomi bilan bir xil bo'lmasligi kerak. Qayta yuboring:");
+      const taken = (data().settings.buttons || []).some((b) => b.label === label && String(b.id) !== String(tmp.id));
+      if (!label || label.length > 30 || Object.values(MENU).includes(label) || taken) {
+        await ctx.reply("❗️ Nom 1–30 belgi bo'lishi, boshqa tugma yoki asosiy menyu nomi bilan bir xil bo'lmasligi kerak. Qayta yuboring:");
         return true;
       }
-      if (editing) {
-        if (cur) { cur.label = label; save(); }
+      if (s.step === "adm:btelabel") {
+        const b = findBtn(tmp.id);
+        if (b) { b.label = label; save(); }
         reset(ctx);
         await btnMenu(ctx, tmp.id);
         return true;
       }
       tmp.label = label;
-      if (tmp.type === "menu") {
-        const id = nextId("btn");
-        data().settings.buttons.push({ id, label, type: "menu", content: "", parent });
-        save();
-        reset(ctx);
-        await ctx.reply("✅ Ichki menyu yaratildi. Endi ichiga tugmalar qo'shing.");
-        await btnMenu(ctx, id);
-        return true;
-      }
-      if (tmp.type === "func") {
-        s.step = "adm:btfunc";
-        const fk = new InlineKeyboard();
-        for (const [k, v] of Object.entries(FUNCS)) fk.text(v, `a:bf:${k}`).row();
-        data().games.forEach((g) => fk.text(`${g.emoji} ${g.name} bo'limi`, `a:bfg:${g.id}`).row());
-        fk.text("❌ Bekor qilish", "a:home");
-        await ctx.reply("⚙️ Tugma bosilganda qaysi funksiya ishlasin?", { reply_markup: fk });
-        return true;
-      }
       s.step = "adm:btcontent";
       await ctx.reply(
         tmp.type === "link"
@@ -1718,7 +1440,7 @@ async function adminText(ctx) {
       const b = edit ? findBtn(tmp.id) : null;
       const type = edit ? (b && b.type) : tmp.type;
       const content = normContent(type, t);
-      if (content === null || content === undefined) {
+      if (!content) {
         await ctx.reply(type === "link" ? "❗️ To'g'ri havola yuboring (https://... yoki @kanal):" : "❗️ Matn 1–3000 belgi bo'lishi kerak:");
         return true;
       }
@@ -1729,10 +1451,10 @@ async function adminText(ctx) {
         return true;
       }
       const id = nextId("btn");
-      data().settings.buttons.push({ id, label: tmp.label, type, content, parent: tmp.parent || 0 });
+      data().settings.buttons.push({ id, label: tmp.label, type, content });
       save();
       reset(ctx);
-      await ctx.reply(tmp.parent ? "✅ Tugma menyuga qo'shildi." : "✅ Tugma qo'shildi. Foydalanuvchilarda /start bosganda yoki «Xabar yuborish» dan keyin ko'rinadi.");
+      await ctx.reply("✅ Tugma qo'shildi. Foydalanuvchilarda /start bosganda yoki «Xabar yuborish» dan keyin ko'rinadi.");
       await btnMenu(ctx, id);
       return true;
     }
